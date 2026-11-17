@@ -104,6 +104,18 @@ export async function sourceVideos(source: AutopilotSource, fetchImpl: Fetch = f
     return videoDetails(ids, fetchImpl);
 }
 
+/** One video's details by id (1 quota unit). */
+export async function videoById(videoId: string, fetchImpl: Fetch = fetch): Promise<SourceVideo | null> {
+    const [video] = await videoDetails([videoId], fetchImpl);
+    return video || null;
+}
+
+/** The video id in a YouTube watch / youtu.be / shorts / live link, or null. */
+export function youtubeVideoId(url: string): string | null {
+    const m = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(String(url || '').trim());
+    return m ? m[1] : null;
+}
+
 /** Resolves a channel id / @handle to its id and name (to show and store an approved source). */
 export async function resolveChannel(id: string, fetchImpl: Fetch = fetch) {
     const { channelId, channelTitle } = await uploadsPlaylist(id, fetchImpl);

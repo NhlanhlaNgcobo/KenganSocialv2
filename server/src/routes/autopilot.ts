@@ -9,7 +9,7 @@ import { withWorkspace } from '../middleware/withWorkspace';
 import { requireWorkspaceRole } from '../middleware/workspaceAccess';
 import { features } from '../utils/features';
 import { approveItem, autopilotEnabled, configs, DEFAULT_CONFIG, items, loadConfig, runAutopilot, sanitizeConfig } from '../services/autopilot/runner';
-import { DiscoveryError, momentumScore, nicheSearch, resolveChannel } from '../services/autopilot/youtube-discovery';
+import { DiscoveryError, momentumScore, nicheSearch, resolveChannel, videoById, youtubeVideoId, type SourceVideo } from '../services/autopilot/youtube-discovery';
 
 const router = express.Router();
 router.use(withWorkspace);
@@ -109,6 +109,31 @@ router.post('/run', manage, async (req: Request, res: Response) => {
     if (!autopilotEnabled()) return res.status(403).json({ error: 'Autopilot is switched off on this server. Set AUTOPILOT=on in server/.env and restart.' });
     res.status(202).json({ started: true });
     runAutopilot(workspaceId, { manual: true }).then((r) => console.log(`[Autopilot] manual run ${workspaceId}: ${r.status} — ${r.message}`));
+});
+
+// ── Paste a link: clip one video now (same pipeline, lands in the inbox or is scheduled) ──
+router.post('/video', manage, async (req: Request, res: Response) => {
+    const workspaceId = (req as any).workspaceId;
+    if (!autopilotEnabled()) return res.status(403).json({ error: 'Autopilot is switched off on this server. Set AUTOPILOT=on in server/.env and restart.' });
+    if (!features.youtubeLinkImport()) return res.status(403).json({ error: 'Downloading from YouTube is switched off on this server. Set YOUTUBE_LINK_IMPORT=on in server/.env and restart.' });
+    const url = String(req.body?.url || '').trim();
+    const videoId = youtubeVideoId(url);
+    if (!videoId) return res.status(400).json({ error: 'Paste a YouTube video link (youtube.com/watch, youtu.be, /shorts or /live).' });
+    if (req.body?.rightsConfirmed !== true) return res.status(400).json({ error: 'Confirm you own this video or have the creator\'s permission to clip and repost it.' });
+    let video: SourceVideo = { videoId, title: '', channelId: '', channelTitle: '', publishedAt: '', durationS: 0, views: 0, likes: 0, comments: 0, url: `https://www.youtube.com/watch?v=${videoId}`, thumbnail: null };
+    if (process.env.YOUTUBE_API_KEY) {
+        try {
+            const details = await videoById(videoId);
+            if (!details) return res.status(404).json({ error: 'That video was not found (it may be private or deleted).' });
+            if (details.durationS && details.durationS < 30) return res.status(400).json({ error: 'That video is too short to cut into clips.' });
+            video = details;
+        } catch (err: any) {
+            if (err?.code === 'YOUTUBE_QUOTA') return res.status(429).json({ error: err.message });
+            // Details are optional: the download reports title and channel too.
+        }
+    }
+    res.status(202).json({ started: true, videoId, title: video.title || null });
+    runAutopilot(workspaceId, { manual: true, video }).then((r) => console.log(`[Autopilot] pasted ${videoId} for ${workspaceId}: ${r.status} — ${r.message}`));
 });
 
 // ── Inbox ──

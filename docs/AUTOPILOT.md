@@ -7,6 +7,8 @@ Autopilot runs the clipping workflow on a schedule:
 3. **Write**: each clip at or above your minimum score gets a Shorts title, description and hashtags from the configured text AI (self-hosted Qwen with `AI_PROVIDER=ollama`), plus a credit line to the source video. If the AI fails, the clip finder's own title and caption are used.
 4. **Post**: clips wait in the **Autopilot inbox** for you to edit and approve (default), or — with "Ask me before posting" off — go straight onto the YouTube posting queue at your next free posting times.
 
+**Paste a link**: "Clip a YouTube video" at the top of the page clips one video right away with the same steps 2–4 (no discovery). It needs the same rights confirmation, counts toward clips per day, and the video is remembered so the scheduled runs never clip it again.
+
 Page: **Make → Autopilot** (`/dashboard/autopilot`). Code: `server/src/services/autopilot/`, `server/src/routes/autopilot.ts`, `client/src/pages/AutopilotPage.jsx`.
 
 ## Rights

@@ -135,11 +135,11 @@ const ANALYSIS_HEIGHT = 360;
 const RENDER_HEIGHT = 1080;
 
 /** Downloads a source video through the video service (yt-dlp), small: it's only analysed. */
-async function downloadSource(video: SourceVideo): Promise<string> {
+async function downloadSource(video: SourceVideo): Promise<{ path: string; title?: string; channel?: string; channelId?: string }> {
     fs.mkdirSync(IMPORT_DIR, { recursive: true });
     try {
         const { data } = await axios.post(`${PYTHON_URL}/process/download-url`, { url: video.url, outputDir: IMPORT_DIR, maxHeight: ANALYSIS_HEIGHT }, { timeout: 45 * 60 * 1000 });
-        return data.path;
+        return data;
     } catch (error: any) {
         const detail = error.response?.data?.detail?.message || (error.code === 'ECONNREFUSED' ? 'The video service is not running.' : error.message);
         if (/not a bot|sign in to confirm|cookies|HTTP Error 429|Too Many Requests/i.test(detail)) throw new Error('YouTube blocked the automatic download. Try again later, or download the video and use Clips.');
@@ -181,15 +181,19 @@ async function lock(workspaceId: string): Promise<(() => Promise<void>) | null> 
     }
 }
 
-/** One Autopilot run for a workspace. Safe to call from the cron and from "Run now". */
-export async function runAutopilot(workspaceId: string, { manual = false } = {}): Promise<RunResult> {
+/**
+ * One Autopilot run for a workspace. Safe to call from the cron and from "Run now".
+ * With `video` (a pasted link), discovery is skipped and that video is clipped; the next scheduled
+ * run time is left as it was.
+ */
+export async function runAutopilot(workspaceId: string, { manual = false, video: pasted = null as SourceVideo | null } = {}): Promise<RunResult> {
     const release = await lock(workspaceId);
     if (!release) return { status: 'skipped', message: 'Autopilot is already running for this workspace.', clips: 0 };
     const config = await loadConfig(workspaceId);
     const finish = async (result: RunResult) => {
         if (config) {
             const next = new Date(Date.now() + (config.runEveryHours || 24) * 3600000).toISOString();
-            await configs().doc(workspaceId).set({ lastRun: { at: new Date().toISOString(), ...result }, nextRunAt: next }, { merge: true }).catch(() => {});
+            await configs().doc(workspaceId).set({ lastRun: { at: new Date().toISOString(), ...result, ...(pasted ? { pasted: true } : {}) }, ...(pasted ? {} : { nextRunAt: next }) }, { merge: true }).catch(() => {});
         }
         await release();
         return result;
@@ -199,13 +203,18 @@ export async function runAutopilot(workspaceId: string, { manual = false } = {})
         if (!autopilotEnabled()) return finish({ status: 'skipped', message: 'Autopilot is switched off on this server (AUTOPILOT=on).', clips: 0 });
         if (!config) return finish({ status: 'skipped', message: 'Autopilot is not set up.', clips: 0 });
         if (!config.enabled && !manual) return finish({ status: 'skipped', message: 'Autopilot is paused.', clips: 0 });
-        if (!config.sources.length) return finish({ status: 'skipped', message: 'Add at least one approved source channel or playlist.', clips: 0 });
+        if (!pasted && !config.sources.length) return finish({ status: 'skipped', message: 'Add at least one approved source channel or playlist.', clips: 0 });
         if (!features.youtubeLinkImport()) return finish({ status: 'skipped', message: 'Downloading from YouTube is switched off on this server (YOUTUBE_LINK_IMPORT=on).', clips: 0 });
 
         const remaining = config.clipsPerDay - (await clipsInLastDay(workspaceId));
         if (remaining <= 0) return finish({ status: 'skipped', message: `Already made ${config.clipsPerDay} clips in the last 24 hours.`, clips: 0 });
         const plan = await workspacePlan(workspaceId);
 
+        let video: SourceVideo | undefined;
+        if (pasted) {
+            video = pasted;
+            await seenRef(workspaceId, video.videoId).set({ workspaceId, videoId: video.videoId, title: video.title, channelId: video.channelId, at: new Date().toISOString(), approvedVia: 'pasted-link' });
+        } else {
         // 1. Discover: recent videos from every approved source, ranked by momentum.
         const videos: SourceVideo[] = [];
         const errors: string[] = [];
@@ -221,27 +230,37 @@ export async function runAutopilot(workspaceId: string, { manual = false } = {})
         const seenDocs = videos.length ? await db.getAll(...videos.map((v) => seenRef(workspaceId, v.videoId))) : [];
         const seen = new Set(seenDocs.filter((d) => d.exists).map((d) => d.id.slice(workspaceId.length + 1)));
         const maxMinutes = Math.min(config.maxSourceMinutes, maxSourceMinutes(workspaceId, plan) || config.maxSourceMinutes);
-        const [video] = pickSourceVideos(videos, { seen, keywords: config.keywords, maxDurationS: maxMinutes * 60 });
+        [video] = pickSourceVideos(videos, { seen, keywords: config.keywords, maxDurationS: maxMinutes * 60 });
         if (!video) return finish({ status: 'skipped', message: errors.length ? `No new videos. ${errors.join(' ')}` : 'No new videos from your sources yet.', clips: 0 });
         // Recorded first so a failing video isn't retried every run.
         await seenRef(workspaceId, video.videoId).set({ workspaceId, videoId: video.videoId, title: video.title, channelId: video.channelId, at: new Date().toISOString(), approvedVia: approvedChannels.has(video.channelId) ? 'channel' : 'playlist' });
+        }
 
         // 2. Quotas, as the Clips page charges them.
         const analysis = await consumeUsage(workspaceId, plan, 'clipAnalysis');
         if (!analysis.ok) return finish({ status: 'failed', message: analysis.body.message || 'Your clip allowance is used up.', clips: 0, sourceVideoId: video.videoId });
         try {
-            sourcePath = await downloadSource(video);
+            const downloaded = await downloadSource(video);
+            sourcePath = downloaded.path;
+            // A pasted link without the YouTube API: fill in what the download reported.
+            video = { ...video, title: video.title || downloaded.title || 'YouTube video', channelTitle: video.channelTitle || downloaded.channel || 'YouTube', channelId: video.channelId || downloaded.channelId || '' };
         } catch (err) {
             await refundUsage(workspaceId, plan, 'clipAnalysis');
             throw err;
         }
         const seconds = (await probe(sourcePath)).duration || video.durationS;
+        const maxSeconds = Math.min(config.maxSourceMinutes, maxSourceMinutes(workspaceId, plan) || config.maxSourceMinutes) * 60;
+        if (seconds > maxSeconds) {
+            await refundUsage(workspaceId, plan, 'clipAnalysis');
+            return finish({ status: 'failed', message: `This video is ${Math.round(seconds / 60)} minutes long; the limit is ${Math.round(maxSeconds / 60)} minutes.`, clips: 0, sourceVideoId: video.videoId });
+        }
         const minutes = await consumeUsage(workspaceId, plan, 'transcribeMinutes', transcriptionMinutes(seconds));
         if (!minutes.ok) {
             await refundUsage(workspaceId, plan, 'clipAnalysis');
             return finish({ status: 'failed', message: minutes.body.message || 'Your transcription allowance is used up.', clips: 0, sourceVideoId: video.videoId });
         }
 
+        const source: SourceVideo = video;
         // 3. Clip it (same pipeline and queue as the Clips page), as YouTube Shorts.
         const request: any = normalizeClipRequest({ platform: 'shorts', count: Math.min(6, remaining * 2), captionStyle: config.captionStyle, hookTitle: true, sourceName: video.title, prompt: config.keywords.length ? `Prefer moments about: ${config.keywords.join(', ')}` : '' });
         // Moments are picked on the small copy; only the best `remaining` at or above the minimum
@@ -252,7 +271,7 @@ export async function runAutopilot(workspaceId: string, { manual = false } = {})
         await enqueueClipJob(() =>
             createClips(
                 request,
-                { sourcePath, uid: config.ownerUid, workspaceId, plan: mediaPlan(workspaceId, plan), jobId, db, chooseClips: best, renderSources: (chosen: any[]) => fetchSections(video, chosen) },
+                { sourcePath, uid: config.ownerUid, workspaceId, plan: mediaPlan(workspaceId, plan), jobId, db, chooseClips: best, renderSources: (chosen: any[]) => fetchSections(source, chosen) },
                 { onClip: async (clip: any) => void (!clip.error && rendered.push(clip)) }
             )
         );

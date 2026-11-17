@@ -33,6 +33,7 @@ export default function AutopilotPage() {
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
     const [source, setSource] = useState({ type: 'channel', id: '', rights: false });
+    const [paste, setPaste] = useState({ url: '', rights: false });
     const [niche, setNiche] = useState('');
     const [found, setFound] = useState(null);
     const [edits, setEdits] = useState({});
@@ -77,6 +78,30 @@ export default function AutopilotPage() {
             </header>
 
             <Setup server={server} />
+
+            <section className="card" aria-labelledby="autopilot-paste-title">
+                <h3 id="autopilot-paste-title">Clip a YouTube video</h3>
+                <p className="text-muted">Paste a link to clip one video now. Its best moments become Shorts with titles and captions, and land in your clips below{config.approvalRequired ? ' for approval' : ', scheduled at your posting times'}.</p>
+                <form
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        call(
+                            () => apiClient('/autopilot/video', { method: 'POST', body: JSON.stringify({ url: paste.url.trim(), rightsConfirmed: true }) }),
+                            'Clipping started: downloading, transcribing and picking the best moments. This takes a few minutes; press Refresh to see the clips.'
+                        ).then(() => setPaste({ url: '', rights: false }));
+                    }}
+                    style={{ display: 'grid', gap: 8 }}
+                >
+                    <input className="input" type="url" inputMode="url" value={paste.url} onChange={(e) => setPaste({ ...paste, url: e.target.value })} placeholder="https://www.youtube.com/watch?v=… or https://youtu.be/…" aria-label="YouTube video link" required />
+                    <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input type="checkbox" checked={paste.rights} onChange={(e) => setPaste({ ...paste, rights: e.target.checked })} />
+                        I own this video or have the creator's permission to clip and repost it
+                    </label>
+                    <div>
+                        <button className="btn btn-primary" type="submit" disabled={!paste.rights || !/(youtube\.com|youtu\.be)\//i.test(paste.url)}>Clip this video</button>
+                    </div>
+                </form>
+            </section>
 
             <section className="card">
                 <h3>Schedule</h3>

@@ -138,3 +138,16 @@ test('autopilot settings are validated and capped (YouTube upload quota, times, 
     assert.equal(out.approvalRequired, true, 'only an explicit false turns approval off');
     assert.equal(sanitizeConfig({ approvalRequired: false }).approvalRequired, false);
 });
+
+test('autopilot pasted links: every YouTube link shape gives the video id; other links are refused', async () => {
+    const { youtubeVideoId } = await import('../../src/services/autopilot/youtube-discovery');
+    for (const url of [
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        'https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=30',
+        'https://youtu.be/dQw4w9WgXcQ?si=abc',
+        'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+        'https://m.youtube.com/live/dQw4w9WgXcQ',
+        '  https://www.youtube.com/embed/dQw4w9WgXcQ  ',
+    ]) assert.equal(youtubeVideoId(url), 'dQw4w9WgXcQ', url);
+    for (const url of ['https://vimeo.com/123', 'https://www.youtube.com/@channel', 'https://evil.example/watch?v=dQw4w9WgXcQ', 'dQw4w9WgXcQ', '']) assert.equal(youtubeVideoId(url), null, url);
+});
