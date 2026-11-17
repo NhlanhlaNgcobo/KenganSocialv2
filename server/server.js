@@ -34,6 +34,8 @@ import schedulerRoutes from './src/routes/scheduler.routes.js';
 import webhooksRoutes from './src/routes/webhooks.routes.js';
 import manualEditRoutes from './src/routes/manual-edit.routes.js';
 import { startPostRecovery, stopPostQueue } from './src/queues/postQueue.ts';
+import autopilotRoutes from './src/routes/autopilot.ts';
+import { autopilotEnabled, startAutopilotScheduler } from './src/services/autopilot/runner.ts';
 import { aiFeatureStatus } from './src/config/ai-features.ts';
 import connectionsRouter, { startTokenRefreshCron } from './src/routes/connections.ts';
 import privacyRoutes from './src/routes/privacy.ts';
@@ -150,7 +152,7 @@ app.use(signMediaResponse);
 app.use('/api/private-media', privateMediaRoutes);
 app.use('/api/health', healthRoutes);
 // Feature switches the app needs before sign-in (e.g. whether YouTube link import is on).
-app.get('/api/features', (_req, res) => res.json({ youtubeLinkImport: features.youtubeLinkImport(), beta: betaEnabled(), lockedPages: betaEnabled() ? betaLockedPages() : [], betaPlatforms: betaEnabled() ? betaPlatforms() : null, aiFeatures: aiFeatureStatus(), pilot: pilotMode() }));
+app.get('/api/features', (_req, res) => res.json({ youtubeLinkImport: features.youtubeLinkImport(), beta: betaEnabled(), lockedPages: betaEnabled() ? betaLockedPages() : [], betaPlatforms: betaEnabled() ? betaPlatforms() : null, aiFeatures: aiFeatureStatus(), pilot: pilotMode(), autopilot: autopilotEnabled() }));
 // Recipients authenticate with the scoped, expiring review token, not a pilot account.
 app.use('/api/review', reviewRoutes);
 // The pilot protects authenticated APIs and anonymous processing routes.
@@ -209,6 +211,8 @@ app.use('/api/ai-edit', aiEditRoutes);
 // Public: client review links (access is the link token, no account).
 app.use('/api/audiomack', audiomackRoutes);
 app.use('/api/lyrics', lyricsRoutes);
+// Autopilot: approved YouTube sources → clips → Shorts (AUTOPILOT=on).
+app.use('/api/autopilot', autopilotRoutes);
 
 // Background jobs act on shared data (Firestore). BACKGROUND_JOBS=off lets a second copy of the
 // API (a local run against the live project) serve requests without recovering, retrying or
@@ -254,6 +258,10 @@ const server = app.listen(PORT, () => {
     // Scheduled posts publish through the BullMQ queue (src/queues/postQueue.ts); this re-queues
     // any pending post that is missing from it (e.g. saved while Redis was unreachable).
     if (backgroundJobs) startPostRecovery();
+    if (backgroundJobs && autopilotEnabled()) {
+        startAutopilotScheduler();
+        console.log('[Autopilot] scheduler on (checks every 15 minutes)');
+    }
     else console.log('[Jobs] BACKGROUND_JOBS=off: no post recovery, clip recovery, token refresh, trending or webhook jobs');
 
     // Clip projects and free clips run in this process only: anything still running when the

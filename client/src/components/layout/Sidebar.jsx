@@ -6,6 +6,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import {
     BadgeCheck,
+    Bot,
     BarChart3,
     Calendar,
     ChevronLeft,
@@ -46,6 +47,7 @@ const NAV_GROUPS = [
         title: 'Make',
         items: [
             { label: 'Clips', icon: Film, path: '/dashboard/clips' },
+            { label: 'Autopilot', icon: Bot, path: '/dashboard/autopilot' },
             { label: 'Video editor', icon: Scissors, path: '/editor' },
             { label: 'Repurpose', icon: Repeat2, path: '/dashboard/repurpose' },
             { label: 'Launch video', icon: Clapperboard, path: '/dashboard/launch' },

@@ -13,6 +13,7 @@ import { transcriptionMinutes } from '../utils/planLimits';
 import { effectivePlan } from '../utils/trial';
 import { probe } from '../services/ffmpeg-runner.js';
 import { getUploadPath, storeUpload } from '../services/manual-edit.service.js';
+import { enqueueClipJob } from '../services/clips/queue.js';
 import { CAPTION_STYLES, CLIP_LENGTHS, createClips, LAYOUTS, normalizeClipRequest, PLATFORMS, RATIOS } from '../services/clips/index.js';
 
 /**
@@ -68,11 +69,8 @@ function settleStale(ref: FirebaseFirestore.DocumentReference, p: any) {
 }
 
 // Clip projects are CPU heavy: run them one at a time.
-let running: Promise<unknown> = Promise.resolve();
 function enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const next = running.then(task, task);
-    running = next.then(() => undefined, () => undefined);
-    return next;
+    return enqueueClipJob(task) as Promise<T>;
 }
 
 /** Runs a clip project in the background queue and records progress, clips and the result on its doc. */
