@@ -31,6 +31,7 @@ import { schedulePostJob } from '../../queues/postQueue';
 import { pickSourceVideos, sourceVideos, type SourceVideo } from './youtube-discovery';
 import { writeShortCopy } from './copy';
 import { nextSlots } from './slots';
+import { sectionsFor } from './sections';
 import { DEFAULT_CONFIG, type AutopilotConfig } from './config';
 export { DEFAULT_CONFIG, sanitizeConfig, type AutopilotConfig } from './config';
 
@@ -128,17 +129,42 @@ export async function approveItem(workspaceId: string, itemId: string, edits: { 
     return scheduleItem(workspaceId, itemId, at, config, plan, edits);
 }
 
-/** Downloads a source video through the video service (yt-dlp). */
+/** Height of the analysis copy (transcript and moment picking only need a small file). */
+const ANALYSIS_HEIGHT = 360;
+/** Height the chosen moments are fetched at for rendering. */
+const RENDER_HEIGHT = 1080;
+
+/** Downloads a source video through the video service (yt-dlp), small: it's only analysed. */
 async function downloadSource(video: SourceVideo): Promise<string> {
     fs.mkdirSync(IMPORT_DIR, { recursive: true });
     try {
-        const { data } = await axios.post(`${PYTHON_URL}/process/download-url`, { url: video.url, outputDir: IMPORT_DIR }, { timeout: 45 * 60 * 1000 });
+        const { data } = await axios.post(`${PYTHON_URL}/process/download-url`, { url: video.url, outputDir: IMPORT_DIR, maxHeight: ANALYSIS_HEIGHT }, { timeout: 45 * 60 * 1000 });
         return data.path;
     } catch (error: any) {
         const detail = error.response?.data?.detail?.message || (error.code === 'ECONNREFUSED' ? 'The video service is not running.' : error.message);
         if (/not a bot|sign in to confirm|cookies|HTTP Error 429|Too Many Requests/i.test(detail)) throw new Error('YouTube blocked the automatic download. Try again later, or download the video and use Clips.');
         throw new Error(`Could not download the video: ${detail}`);
     }
+}
+
+/**
+ * The chosen moments at full quality: only these ranges are downloaded (yt-dlp download sections).
+ * Returns clip id → { path, offset }; a moment that fails is rendered from the analysis copy.
+ */
+async function fetchSections(video: SourceVideo, clips: { id: string; start: number; end: number }[]) {
+    const wanted = sectionsFor(clips);
+    const { data } = await axios.post(
+        `${PYTHON_URL}/process/download-sections`,
+        { url: video.url, outputDir: IMPORT_DIR, maxHeight: RENDER_HEIGHT, sections: wanted.map(({ start, end }) => ({ start, end })) },
+        { timeout: 30 * 60 * 1000 }
+    );
+    const out = new Map<string, { path: string; offset: number }>();
+    (data?.sections || []).forEach((s: any, i: number) => {
+        if (s?.path && wanted[i]) out.set(wanted[i].id, { path: s.path, offset: wanted[i].start });
+    });
+    const failed = (data?.sections || []).filter((s: any) => !s?.path).length;
+    if (failed) console.warn(`[Autopilot] ${failed} moment(s) could not be fetched in full quality; using the analysis copy for them`);
+    return out;
 }
 
 type RunResult = { status: 'ok' | 'skipped' | 'failed'; message: string; clips: number; sourceVideoId?: string | null };
@@ -218,14 +244,21 @@ export async function runAutopilot(workspaceId: string, { manual = false } = {})
 
         // 3. Clip it (same pipeline and queue as the Clips page), as YouTube Shorts.
         const request: any = normalizeClipRequest({ platform: 'shorts', count: Math.min(6, remaining * 2), captionStyle: config.captionStyle, hookTitle: true, sourceName: video.title, prompt: config.keywords.length ? `Prefer moments about: ${config.keywords.join(', ')}` : '' });
+        // Moments are picked on the small copy; only the best `remaining` at or above the minimum
+        // score are rendered, from full-quality downloads of just those ranges.
+        const best = (found: any[]) => found.filter((c) => (Number(c.score) || 0) >= config.minScore).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, remaining);
         const rendered: any[] = [];
         const jobId = `autopilot_${uuidv4()}`;
         await enqueueClipJob(() =>
-            createClips(request, { sourcePath, uid: config.ownerUid, workspaceId, plan: mediaPlan(workspaceId, plan), jobId, db }, { onClip: async (clip: any) => void (!clip.error && rendered.push(clip)) })
+            createClips(
+                request,
+                { sourcePath, uid: config.ownerUid, workspaceId, plan: mediaPlan(workspaceId, plan), jobId, db, chooseClips: best, renderSources: (chosen: any[]) => fetchSections(video, chosen) },
+                { onClip: async (clip: any) => void (!clip.error && rendered.push(clip)) }
+            )
         );
 
-        // 4. Keep the best, write the copy, store the video, add to the inbox (or schedule).
-        const keep = rendered.filter((c) => (Number(c.score) || 0) >= config.minScore).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, remaining);
+        // 4. Write the copy, store the video, add to the inbox (or schedule).
+        const keep = rendered;
         const credit = `Clip from "${video.title}" by ${video.channelTitle}: ${video.url}`;
         const slots = config.approvalRequired ? [] : nextSlots({ count: keep.length, times: config.postTimes, timeZone: config.timeZone, taken: await takenSlots(workspaceId) });
         let made = 0;
@@ -257,11 +290,11 @@ export async function runAutopilot(workspaceId: string, { manual = false } = {})
                 }
             }
         }
-        for (const clip of rendered) if (!keep.includes(clip)) fs.rm(clip.outputPath, { force: true }, () => {});
-        const below = rendered.length - keep.length;
         return finish({
             status: 'ok',
-            message: `${made} clip${made === 1 ? '' : 's'} from "${video.title}"${config.approvalRequired ? ' waiting for your approval' : ' scheduled'}.${below > 0 ? ` ${below} below your minimum score were dropped.` : ''}`,
+            message: made
+                ? `${made} clip${made === 1 ? '' : 's'} from "${video.title}"${config.approvalRequired ? ' waiting for your approval' : ' scheduled'}.`
+                : `No moment in "${video.title}" scored ${config.minScore} or more. Lower the minimum score to get more clips.`,
             clips: made,
             sourceVideoId: video.videoId,
         });

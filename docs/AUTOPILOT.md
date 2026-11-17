@@ -3,7 +3,7 @@
 Autopilot runs the clipping workflow on a schedule:
 
 1. **Discover**: recent uploads from the channels/playlists you approved (YouTube Data API), ranked by *momentum* (views per hour since publishing, boosted by engagement and your niche keywords). Videos already clipped, older than 14 days, shorter than 2 minutes or longer than your limit are skipped.
-2. **Clip**: the fastest-growing new video is downloaded (yt-dlp, through the video service) and cut by the normal Clips pipeline — Faster-Whisper transcript, AI moment scoring (hook / flow / value / trend), face-aware 9:16 reframe, burned-in captions and hook title.
+2. **Clip**: the fastest-growing new video is downloaded as a small **360p copy** (yt-dlp, through the video service) — enough for the Faster-Whisper transcript and the AI moment scoring (hook / flow / value / trend). Only the best moments at or above your minimum score are kept, and **only those time ranges are then downloaded at 1080p** (`/process/download-sections`, yt-dlp download sections with keyframes forced at the cuts, 1.5 s padding). Those are reframed to 9:16 with face tracking, captions and a hook title. A moment that can't be fetched in full quality is rendered from the 360p copy rather than dropped.
 3. **Write**: each clip at or above your minimum score gets a Shorts title, description and hashtags from the configured text AI (self-hosted Qwen with `AI_PROVIDER=ollama`), plus a credit line to the source video. If the AI fails, the clip finder's own title and caption are used.
 4. **Post**: clips wait in the **Autopilot inbox** for you to edit and approve (default), or — with "Ask me before posting" off — go straight onto the YouTube posting queue at your next free posting times.
 
@@ -43,4 +43,4 @@ The scheduler checks every 15 minutes and runs each enabled workspace when its n
 
 ## Tests
 
-`server/tests/security/autopilot.test.ts` — discovery against a fake YouTube API (quota units, ranking, filters, dedupe, quota/missing-key errors), niche search, posting slots across timezones and DST, Shorts copy limits and AI fallback, settings validation. A full run against real YouTube/Firestore has not been automated.
+`server/tests/security/autopilot.test.ts` — discovery against a fake YouTube API (quota units, ranking, filters, dedupe, quota/missing-key errors), niche search, posting slots across timezones and DST, Shorts copy limits and AI fallback, settings validation. `server/tests/security/clip-sections.test.ts` — a clip rendered from a padded section matches the same clip rendered from the whole video (size, length, audio, SSIM > 0.9 on the same frame). The video service's `/process/download-sections` input validation was checked with FastAPI's test client. A full run against real YouTube/Firestore has not been automated.

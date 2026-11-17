@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { recentTrendContext } from './trend-context.js';
 import axios from 'axios';
 import { FieldValue } from 'firebase-admin/firestore';
@@ -52,11 +53,14 @@ function pythonError(error, step) {
 /**
  * Runs the whole pipeline, reporting through hooks so the route owns persistence.
  * @param {object} request          normalizeClipRequest output
- * @param {object} ctx              { sourcePath, uid, workspaceId, plan, jobId, db }
+ * @param {object} ctx              { sourcePath, uid, workspaceId, plan, jobId, db, renderSources? }
+ *   renderSources(clips): optional; returns Map clipId → { path, offset } of full-quality sections
+ *   to render from (the analysis then runs on a small copy in `sourcePath`). Missing ones use sourcePath.
+ *   chooseClips(clips): optional; which of the found moments to render (e.g. only the best few).
  * @param {object} hooks            { onStage(stage, progress, extra), onClip(clip) }
  */
 export async function createClips(request, ctx, { onStage = () => {}, onClip = () => {} } = {}) {
-    const { sourcePath, uid, workspaceId, plan, jobId, db } = ctx;
+    const { sourcePath, uid, workspaceId, plan, jobId, db, renderSources, chooseClips } = ctx;
     const info = await probe(sourcePath);
     if (!info.hasVideo) throw new Error('This file has no video track.');
     const duration = info.duration;
@@ -115,7 +119,7 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
     const selectionInput = { words, duration, count: request.count, length: request.length, prompt: request.prompt, trendContext };
     // With a substantial transcript, selecting moments does not require decoding every frame
     // of a long source. Each selected short still gets face-aware framing during rendering.
-    const { clips, finder, note } = await selectClipMoments(selectionInput, async () => {
+    const { clips: found, finder, note } = await selectClipMoments(selectionInput, async () => {
         let signalClips = [];
         try {
             const { max } = CLIP_LENGTHS[request.length];
@@ -136,7 +140,9 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
         }
         return signalClips;
     });
-    if (!clips.length) throw new Error(note || 'No clips could be found in this video.');
+    if (!found.length) throw new Error(note || 'No clips could be found in this video.');
+    const clips = chooseClips ? chooseClips(found) : found;
+    if (!clips.length) return { finder, note: note || 'No moment scored high enough to make a clip.', duration, skipped: found.length };
     onStage(`Rendering clip 1 of ${clips.length}`, 40, { finder, note, planned: clips.length });
 
     let brand = null;
@@ -147,13 +153,24 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
         });
     }
 
+    let sections = new Map();
+    if (renderSources) {
+        onStage('Fetching the chosen moments in full quality', 38);
+        sections = await renderSources(clips).catch((error) => {
+            console.warn('[Clips] Full-quality sections unavailable, rendering from the analysis copy:', error.message);
+            return new Map();
+        });
+    }
+
     const rendered = [];
     for (const [i, clip] of clips.entries()) {
         const base = 40 + (i / clips.length) * 58;
         onStage(`Rendering clip ${i + 1} of ${clips.length}`, Math.round(base));
         try {
+            const section = sections.get(clip.id);
             const result = await renderClip({
-                sourcePath,
+                sourcePath: section?.path || sourcePath,
+                sourceOffset: section?.path ? section.offset : 0,
                 clip,
                 words,
                 ratio: request.ratio,
@@ -165,7 +182,7 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
                 brand,
                 onProgress: (p) => onStage(`Rendering clip ${i + 1} of ${clips.length}`, Math.round(base + (p / 100) * (58 / clips.length))),
             });
-            const done = { ...clip, ...result, duration: Math.round((clip.end - clip.start) * 10) / 10 };
+            const done = { ...clip, ...result, duration: Math.round((clip.end - clip.start) * 10) / 10, fullQuality: !!section?.path || !renderSources };
             rendered.push(done);
             await onClip(done);
         } catch (error) {
@@ -173,6 +190,7 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
             await onClip({ ...clip, error: error.message });
         }
     }
+    for (const section of sections.values()) if (section?.path) fs.rm(section.path, { force: true }, () => {});
     if (!rendered.length) throw new Error('None of the clips could be rendered.');
     await analysisJob.update({ status: 'ready', progress: 100 });
     return { finder, note, duration };

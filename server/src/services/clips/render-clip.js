@@ -118,6 +118,10 @@ async function finish({ framedPath, workDir, ass, width: W, height: H, length, p
  */
 export async function renderClip({
     sourcePath, clip, words, ratio, layout = 'auto', captionStyle, hookTitle, progressBar = false, platform = null, brand = null, onProgress = () => {},
+    // When `sourcePath` is a section of the original that starts `sourceOffset` seconds in (a
+    // full-quality download of just this moment), the cut is shifted by it. Everything after the
+    // cut keeps using the original timeline (clip times, words).
+    sourceOffset = 0,
 }) {
     const spec = RATIOS[ratio] || RATIOS['9:16'];
     fs.mkdirSync(RENDER_DIR, { recursive: true });
@@ -125,7 +129,7 @@ export async function renderClip({
     const cutPath = path.join(workDir, 'cut.mp4');
     const temp = [];
     try {
-        await cut(sourcePath, clip.start, clip.end, cutPath);
+        await cut(sourcePath, Math.max(0, clip.start - sourceOffset), clip.end - sourceOffset, cutPath);
         onProgress(20);
 
         const info = await probe(cutPath);

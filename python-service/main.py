@@ -1647,6 +1647,73 @@ async def download_url(req: DownloadUrlRequest):
             raise HTTPException(422, detail={"error": "IMPORT_FAILED", "message": message[:300] or "The video could not be downloaded."})
 
 
+class DownloadSection(BaseModel):
+    start: float
+    end: float
+
+
+class DownloadSectionsRequest(BaseModel):
+    url: str
+    outputDir: str
+    sections: List[DownloadSection]
+    maxHeight: int = 1080
+
+
+MAX_SECTIONS = 12
+MAX_SECTION_SECONDS = 240
+
+
+def _download_sections(url: str, output_dir: Path, sections: List[DownloadSection], max_height: int) -> Dict[str, Any]:
+    """Downloads only the given time ranges (yt-dlp --download-sections with keyframes forced at the
+    cuts). Used after clips were chosen on a small copy: the full-quality bytes are fetched only for
+    the moments that become clips."""
+    import yt_dlp
+    from yt_dlp.utils import download_range_func
+
+    height = max(360, min(int(max_height or 1080), 2160))
+    stem = f"yts_{_video_id(url) or 'video'}_{int(time.time())}"
+    results = []
+    for i, s in enumerate(sections):
+        start, end = max(0.0, float(s.start)), float(s.end)
+        out_stem = f"{stem}_{i}"
+        opts = _ytdlp_base(
+            format=f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/b[height<={height}][ext=mp4]/bv*[height<={height}]+ba/b[height<={height}]/b",
+            merge_output_format="mp4",
+            outtmpl=str(output_dir / f"{out_stem}.%(ext)s"),
+            download_ranges=download_range_func(None, [(start, end)]),
+            force_keyframes_at_cuts=True,
+        )
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            files = [p for p in sorted(output_dir.glob(f"{out_stem}.*"), key=lambda p: p.stat().st_size, reverse=True) if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov")]
+            results.append({"start": start, "end": end, "path": str(files[0]) if files else None, "error": None if files else "not downloaded"})
+        except Exception as exc:
+            message = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?([A-Za-z0-9_-]{11}:\s*)?", "", str(exc)).strip()
+            results.append({"start": start, "end": end, "path": None, "error": message[:200]})
+            if YOUTUBE_BLOCK.search(message):
+                break  # blocked: the remaining sections would fail the same way
+    return {"sections": results}
+
+
+@app.post("/process/download-sections")
+async def download_sections(req: DownloadSectionsRequest):
+    """Downloads only the listed time ranges of a YouTube video (full quality, for rendering clips)."""
+    url = req.url.strip()
+    if not YOUTUBE_URL.match(url):
+        raise HTTPException(400, detail={"error": "UNSUPPORTED_URL", "message": "Only YouTube links are supported."})
+    output_dir = Path(req.outputDir)
+    if not output_dir.is_dir():
+        raise HTTPException(400, detail={"error": "OUTPUT_DIR_MISSING", "message": "Output folder is not available to the video service."})
+    if not req.sections or len(req.sections) > MAX_SECTIONS:
+        raise HTTPException(400, detail={"error": "BAD_SECTIONS", "message": f"Send 1 to {MAX_SECTIONS} sections."})
+    for s in req.sections:
+        if s.end <= s.start or s.end - s.start > MAX_SECTION_SECONDS:
+            raise HTTPException(400, detail={"error": "BAD_SECTIONS", "message": f"Each section must be under {MAX_SECTION_SECONDS} seconds."})
+    async with job_semaphore:
+        return await asyncio.to_thread(_download_sections, url, output_dir, req.sections, req.maxHeight)
+
+
 # Style references for AI Edit: short public videos from the main short-form platforms. They are
 # measured (pacing, grade, captions) and deleted; nothing is republished.
 REFERENCE_URL = re.compile(
