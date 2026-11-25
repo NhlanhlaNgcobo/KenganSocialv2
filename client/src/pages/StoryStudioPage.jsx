@@ -6,12 +6,20 @@ import { apiClient } from '../lib/api';
  * Write (AI draft + editor review) → edit scene cards (lock, regenerate one scene) → make the video.
  */
 const WPS = 2.6; // spoken words per second (matches the server's estimate)
-const sceneSeconds = (s) => {
+const MAX_CLIP = 15; // seconds of one clip a scene can use (matches the server)
+const clipSeconds = (asset, library) => {
+    const a = asset && library?.find((x) => x.id === asset.id);
+    if (!a || a.kind !== 'video') return 0;
+    const end = asset.end ?? a.duration;
+    return Math.max(0, Math.min(MAX_CLIP, Math.min(end, a.duration) - (asset.start || 0)));
+};
+const sceneSeconds = (s, library) => {
     const words = s.lines.reduce((n, l) => n + (l.text.match(/\S+/g) || []).length, 0);
     const reading = s.onScreen ? (s.onScreen.match(/\S+/g) || []).length / 3 : 0;
-    return Math.max(2, words / WPS + Math.max(0, s.lines.length - 1) * 0.3 + 0.6, reading);
+    return Math.max(2, words / WPS + Math.max(0, s.lines.length - 1) * 0.3 + 0.6, reading, clipSeconds(s.asset, library));
 };
-const total = (board) => (board ? board.scenes.reduce((n, s) => n + sceneSeconds(s), 0) : 0);
+const total = (board, library) => (board ? board.scenes.reduce((n, s) => n + sceneSeconds(s, library), 0) : 0);
+const fmtSec = (x) => `${Math.round(x * 10) / 10} s`;
 
 const EMPTY_DRAMA = { premise: '', genre: 'revenge', episode: 1, previously: '', seconds: 60, characters: [{ name: '', look: '', voice: 'af_heart' }, { name: '', look: '', voice: 'am_adam' }] };
 const EMPTY_AD = { product: '', whatItDoes: '', audience: '', offer: '', cta: 'Shop now', framework: 'pas', seconds: 30, tone: '' };
@@ -25,7 +33,73 @@ function Field({ label, children, wide }) {
     );
 }
 
-function NewProject({ options, onCreated, setError }) {
+/** The workspace's own images and clips: upload, describe, delete. */
+function MediaLibrary({ library, reload, setError }) {
+    const [busy, setBusy] = useState(false);
+    const [note, setNote] = useState('');
+    const inputRef = useRef(null);
+    const upload = async (files) => {
+        setBusy(true);
+        setError('');
+        try {
+            for (const file of files) {
+                const form = new FormData();
+                form.append('file', file);
+                form.append('name', file.name.replace(/\.[^.]+$/, ''));
+                form.append('note', note);
+                await apiClient('/story/assets', { method: 'POST', body: form });
+            }
+            setNote('');
+            await reload();
+        } catch (err) {
+            setError(err?.message || 'Upload failed.');
+        } finally {
+            setBusy(false);
+            if (inputRef.current) inputRef.current.value = '';
+        }
+    };
+    const act = async (fn) => {
+        setError('');
+        try {
+            await fn();
+            await reload();
+        } catch (err) {
+            setError(err?.message || 'That did not work.');
+        }
+    };
+    return (
+        <section className="card" aria-labelledby="story-media-title" style={{ display: 'grid', gap: 10 }}>
+            <div>
+                <strong id="story-media-title">Your media</strong>
+                <p className="text-muted" style={{ margin: '4px 0 0', fontSize: 13 }}>Product photos, your place, your people, your clips. Scenes can use them instead of AI pictures, and clips are trimmed and stitched into the video. Add a short note so the AI knows what each one shows.</p>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input className="input" style={{ flex: '1 1 240px' }} maxLength={160} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note for the next upload, e.g. product front, white background" aria-label="Note for the upload" />
+                <input ref={inputRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple hidden onChange={(e) => e.target.files?.length && upload([...e.target.files])} />
+                <button type="button" className="btn btn-primary" disabled={busy} onClick={() => inputRef.current?.click()}>{busy ? 'Uploading…' : 'Upload images or clips'}</button>
+                <span className="text-muted" style={{ fontSize: 12 }}>Images up to 15 MB · clips up to 3 min / 300 MB</span>
+            </div>
+            {library.length ? (
+                <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
+                    {library.map((a) => (
+                        <li key={a.id} className="card" style={{ padding: 8, display: 'grid', gap: 6 }}>
+                            <div style={{ position: 'relative', aspectRatio: '9 / 16', background: '#111', borderRadius: 8, overflow: 'hidden' }}>
+                                {a.posterUrl ? <img src={a.posterUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : null}
+                                <span className="badge" style={{ position: 'absolute', left: 6, top: 6 }}>{a.kind === 'video' ? `▶ ${fmtSec(a.duration)}` : 'Photo'}</span>
+                            </div>
+                            <input className="input" maxLength={80} defaultValue={a.name} aria-label="Name" onBlur={(e) => e.target.value !== a.name && act(() => apiClient(`/story/assets/${a.id}`, { method: 'PATCH', body: JSON.stringify({ name: e.target.value }) }))} />
+                            <input className="input" maxLength={160} defaultValue={a.note} placeholder="What it shows" aria-label="Note" onBlur={(e) => e.target.value !== a.note && act(() => apiClient(`/story/assets/${a.id}`, { method: 'PATCH', body: JSON.stringify({ note: e.target.value }) }))} />
+                            <button type="button" className="btn btn-sm" onClick={() => window.confirm(`Delete ${a.name}? Scenes using it will get a generated picture instead.`) && act(() => apiClient(`/story/assets/${a.id}`, { method: 'DELETE' }))}>Delete</button>
+                        </li>
+                    ))}
+                </ul>
+            ) : null}
+        </section>
+    );
+}
+
+function NewProject({ options, library, onCreated, setError }) {
+    const [useMedia, setUseMedia] = useState([]);
     const [kind, setKind] = useState('drama');
     const [drama, setDrama] = useState(EMPTY_DRAMA);
     const [ad, setAd] = useState(EMPTY_AD);
@@ -35,7 +109,8 @@ function NewProject({ options, onCreated, setError }) {
         setBusy(true);
         setError('');
         try {
-            const body = kind === 'drama' ? { kind, ...drama, characters: drama.characters.filter((c) => c.name.trim()) } : { kind, ...ad };
+            const base = kind === 'drama' ? { kind, ...drama, characters: drama.characters.filter((c) => c.name.trim()) } : { kind, ...ad };
+            const body = { ...base, assetIds: useMedia };
             const res = await apiClient('/story', { method: 'POST', body: JSON.stringify(body) });
             onCreated(res.id);
         } catch (err) {
@@ -117,6 +192,21 @@ function NewProject({ options, onCreated, setError }) {
                         {framework ? <p className="text-muted" style={{ gridColumn: '1 / -1', margin: 0 }}>{framework.guide}</p> : null}
                     </>
                 )}
+                {library.length ? (
+                    <div style={{ gridColumn: '1 / -1', display: 'grid', gap: 6 }}>
+                        <span className="text-muted" style={{ fontSize: 13 }}>Use your media (the AI places each where it fits)</span>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {library.map((a) => {
+                                const on = useMedia.includes(a.id);
+                                return (
+                                    <button key={a.id} type="button" className={`btn btn-sm ${on ? 'btn-primary' : ''}`} aria-pressed={on} onClick={() => setUseMedia(on ? useMedia.filter((x) => x !== a.id) : [...useMedia, a.id])}>
+                                        {a.kind === 'video' ? '▶' : '🖼'} {a.name}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                ) : null}
                 <div style={{ gridColumn: '1 / -1' }}>
                     <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Starting…' : kind === 'drama' ? 'Write the episode' : 'Write the ad'}</button>
                     <span className="text-muted" style={{ marginLeft: 12, fontSize: 13 }}>Uses 2 AI credits (draft + editor review)</span>
@@ -126,20 +216,46 @@ function NewProject({ options, onCreated, setError }) {
     );
 }
 
-function SceneCard({ scene, index, board, onChange, onRegenerate, onRemove }) {
+function SceneCard({ scene, index, board, library, onChange, onRegenerate, onRemove }) {
     const [instruction, setInstruction] = useState('');
     const speakers = [{ id: 'narrator', name: 'Narrator' }, ...board.characters];
     const setLine = (j, patch) => onChange({ ...scene, lines: scene.lines.map((l, k) => (k === j ? { ...l, ...patch } : l)) });
     return (
         <article className="card" style={{ display: 'grid', gap: 8, borderLeft: scene.locked ? '4px solid var(--accent-primary, #7c5cff)' : undefined }}>
             <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <strong>Scene {index + 1} <span className="text-muted" style={{ fontWeight: 400 }}>· ~{sceneSeconds(scene).toFixed(1)} s</span></strong>
+                <strong>Scene {index + 1} <span className="text-muted" style={{ fontWeight: 400 }}>· ~{sceneSeconds(scene, library).toFixed(1)} s</span></strong>
                 <div style={{ display: 'flex', gap: 6 }}>
                     <button type="button" className="btn btn-sm" aria-pressed={scene.locked} onClick={() => onChange({ ...scene, locked: !scene.locked })}>{scene.locked ? '🔒 Locked' : 'Lock'}</button>
                     <button type="button" className="btn btn-sm" onClick={onRemove} disabled={scene.locked} aria-label={`Remove scene ${index + 1}`}>Remove</button>
                 </div>
             </header>
-            <Field label="What we see">
+            {library.length ? (() => {
+                const chosen = scene.asset && library.find((a) => a.id === scene.asset.id);
+                const setAsset = (patch) => onChange({ ...scene, asset: patch === null ? null : { start: 0, end: null, audio: false, ...(scene.asset || {}), ...patch } });
+                return (
+                    <div style={{ display: 'grid', gap: 6, gridTemplateColumns: chosen?.kind === 'video' ? '64px 2fr 1fr 1fr auto' : '64px 1fr', alignItems: 'end' }}>
+                        <div style={{ width: 64, aspectRatio: '9 / 16', background: '#111', borderRadius: 6, overflow: 'hidden' }}>
+                            {chosen?.posterUrl ? <img src={chosen.posterUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : null}
+                        </div>
+                        <Field label="Picture">
+                            <select className="input" disabled={scene.locked} value={chosen ? chosen.id : ''} onChange={(e) => setAsset(e.target.value ? { id: e.target.value, start: 0, end: null } : null)}>
+                                <option value="">AI picture from the description</option>
+                                {library.map((a) => <option key={a.id} value={a.id}>{a.kind === 'video' ? `▶ ${a.name} (${fmtSec(a.duration)})` : `🖼 ${a.name}`}</option>)}
+                            </select>
+                        </Field>
+                        {chosen?.kind === 'video' ? (
+                            <>
+                                <Field label="From (s)"><input className="input" type="number" min={0} step={0.1} max={chosen.duration} disabled={scene.locked} value={scene.asset.start ?? 0} onChange={(e) => setAsset({ start: Math.max(0, Number(e.target.value) || 0) })} /></Field>
+                                <Field label="To (s)"><input className="input" type="number" min={0} step={0.1} max={chosen.duration} disabled={scene.locked} value={scene.asset.end ?? ''} placeholder={String(Math.min(chosen.duration, (scene.asset.start || 0) + MAX_CLIP))} onChange={(e) => setAsset({ end: e.target.value === '' ? null : Number(e.target.value) })} /></Field>
+                                <label style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 13, paddingBottom: 8 }}>
+                                    <input type="checkbox" disabled={scene.locked} checked={!!scene.asset.audio} onChange={(e) => setAsset({ audio: e.target.checked })} /> Clip sound
+                                </label>
+                            </>
+                        ) : null}
+                    </div>
+                );
+            })() : null}
+            <Field label={scene.asset ? 'What we see (used if the media is missing)' : 'What we see'}>
                 <textarea className="input" rows={2} maxLength={400} value={scene.visual} disabled={scene.locked} onChange={(e) => onChange({ ...scene, visual: e.target.value })} />
             </Field>
             <div style={{ display: 'grid', gap: 8, gridTemplateColumns: '1fr 1fr' }}>
@@ -168,7 +284,7 @@ function SceneCard({ scene, index, board, onChange, onRegenerate, onRemove }) {
     );
 }
 
-function Editor({ project, options, reload, setError, setNotice }) {
+function Editor({ project, options, library, reload, setError, setNotice }) {
     const [board, setBoard] = useState(project.board);
     const [dirty, setDirty] = useState(false);
     const update = (next) => {
@@ -192,7 +308,7 @@ function Editor({ project, options, reload, setError, setNotice }) {
             setError(err?.message || 'That did not work.');
         }
     };
-    const seconds = total(board);
+    const seconds = total(board, library);
     const render = project.render;
     const working = render?.status === 'queued' || render?.status === 'rendering';
     return (
@@ -243,6 +359,7 @@ function Editor({ project, options, reload, setError, setNotice }) {
             {board.scenes.map((scene, i) => (
                 <SceneCard
                     key={scene.id}
+                    library={library}
                     scene={scene}
                     index={i}
                     board={board}
@@ -277,6 +394,8 @@ function Editor({ project, options, reload, setError, setNotice }) {
 
 export default function StoryStudioPage() {
     const [options, setOptions] = useState(null);
+    const [library, setLibrary] = useState([]);
+    const loadLibrary = useCallback(() => apiClient('/story/assets').then((r) => setLibrary(r.assets || [])), []);
     const [list, setList] = useState([]);
     const [current, setCurrent] = useState(null);
     const [currentId, setCurrentId] = useState(null);
@@ -294,11 +413,12 @@ export default function StoryStudioPage() {
 
     useEffect(() => {
         let live = true;
-        Promise.all([apiClient('/story/options'), apiClient('/story')])
-            .then(([o, l]) => {
+        Promise.all([apiClient('/story/options'), apiClient('/story'), apiClient('/story/assets')])
+            .then(([o, l, m]) => {
                 if (!live) return;
                 setOptions(o);
                 setList(l.projects || []);
+                setLibrary(m.assets || []);
             })
             .catch((err) => live && setError(err?.message || 'Could not load Story Studio.'));
         return () => { live = false; };
@@ -337,6 +457,8 @@ export default function StoryStudioPage() {
             </header>
 
             <div style={{ display: 'grid', gap: '1.25rem', gridTemplateColumns: 'minmax(0, 1fr)' }}>
+                <MediaLibrary library={library} reload={loadLibrary} setError={setError} />
+
                 {list.length ? (
                     <section className="card">
                         <strong>Your projects</strong>
@@ -354,7 +476,7 @@ export default function StoryStudioPage() {
                 ) : null}
 
                 {!currentId ? (
-                    <NewProject options={options} setError={setError} onCreated={(id) => { loadList(); open(id); }} />
+                    <NewProject options={options} library={library} setError={setError} onCreated={(id) => { loadList(); open(id); }} />
                 ) : !current ? (
                     <p>Loading…</p>
                 ) : current.status === 'writing' ? (
@@ -365,7 +487,7 @@ export default function StoryStudioPage() {
                         <button type="button" className="btn" onClick={() => { setCurrentId(null); setCurrent(null); }}>Start again</button>
                     </section>
                 ) : (
-                    <Editor key={`${current.id}:${current.updatedAt}`} project={current} options={options} reload={() => loadCurrent(current.id)} setError={setError} setNotice={setNotice} />
+                    <Editor key={`${current.id}:${current.updatedAt}`} project={current} options={options} library={library} reload={() => loadCurrent(current.id)} setError={setError} setNotice={setNotice} />
                 )}
             </div>
         </div>

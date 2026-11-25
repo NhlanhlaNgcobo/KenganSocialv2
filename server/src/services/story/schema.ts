@@ -50,6 +50,23 @@ export interface Line {
     text: string;
     emotion?: string;
 }
+/** One of the user's own uploaded images or clips used for a scene (instead of an AI picture). */
+export interface SceneAsset {
+    id: string;
+    /** Clips: the part to use, in seconds of the clip. */
+    start: number;
+    end: number | null;
+    /** Clips: keep the clip's own sound under the voices. */
+    audio: boolean;
+}
+/** What the board knows about an asset when timing a scene (kind and clip length). */
+export interface AssetInfo {
+    id: string;
+    kind: 'image' | 'video';
+    duration: number;
+}
+export const MAX_CLIP_SECONDS = 15;
+
 export interface Scene {
     id: string;
     /** What the camera sees: used as the image prompt. */
@@ -60,6 +77,7 @@ export interface Scene {
     lines: Line[];
     durationS: number;
     locked: boolean;
+    asset: SceneAsset | null;
 }
 export interface Board {
     kind: StoryKind;
@@ -78,11 +96,40 @@ const text = (v: unknown, max: number) => String(v ?? '').replace(/[\u0000-\u001
 const slug = (v: string, fallback: string) => (v.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || fallback);
 const words = (s: string) => (s.match(/\S+/g) || []).length;
 
-/** Seconds a scene needs: its spoken lines at a natural pace plus short pauses, at least 2 s. */
-export function estimateSceneSeconds(lines: Line[], onScreen = ''): number {
+/** Seconds of a clip a scene uses (its in/out points, at most MAX_CLIP_SECONDS). */
+export function clipSeconds(asset: SceneAsset | null, info?: AssetInfo): number {
+    if (!asset || info?.kind !== 'video') return 0;
+    const end = asset.end ?? info.duration;
+    return Math.max(0, Math.min(MAX_CLIP_SECONDS, Math.min(end, info.duration) - asset.start));
+}
+
+/**
+ * Seconds a scene needs: its spoken lines at a natural pace plus short pauses, at least 2 s, and at
+ * least the length of the clip it uses.
+ */
+export function estimateSceneSeconds(lines: Line[], onScreen = '', clip = 0): number {
     const spoken = lines.reduce((n, l) => n + words(l.text), 0) / WORDS_PER_SECOND + Math.max(0, lines.length - 1) * 0.3;
     const reading = onScreen ? words(onScreen) / 3 : 0;
-    return Math.round(Math.max(2, spoken + 0.6, reading) * 10) / 10;
+    return Math.round(Math.max(2, spoken + 0.6, reading, clip) * 10) / 10;
+}
+
+function normalizeSceneAsset(v: any, assets?: Map<string, AssetInfo>): SceneAsset | null {
+    const id = typeof v === 'string' ? v : v?.id;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(id)) return null;
+    // When the workspace's assets are known, a reference to anything else is dropped.
+    if (assets && !assets.has(id)) return null;
+    const info = assets?.get(id);
+    const num = (x: unknown) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Math.round(Number(x) * 100) / 100 : null);
+    let start = num(v?.start) ?? 0;
+    let end = v?.end === null || v?.end === undefined ? null : num(v.end);
+    if (info?.kind === 'video') {
+        start = Math.min(start, Math.max(0, info.duration - 0.5));
+        if (end !== null && end <= start + 0.3) end = null;
+        if (end !== null) end = Math.min(end, info.duration);
+        // A clip without an out point uses its first MAX_CLIP_SECONDS.
+        if (end === null && info.duration - start > MAX_CLIP_SECONDS) end = Math.round((start + MAX_CLIP_SECONDS) * 100) / 100;
+    }
+    return { id, start, end, audio: v?.audio === true };
 }
 
 export function totalSeconds(board: Pick<Board, 'scenes'>): number {
@@ -92,7 +139,7 @@ export function totalSeconds(board: Pick<Board, 'scenes'>): number {
 const VOICE_IDS = new Set<string>(VOICES.map((v) => v.id));
 
 /** Cleans and bounds a storyboard (from the AI or the browser). Keeps ids stable where given. */
-export function normalizeBoard(input: any, kind: StoryKind): Board {
+export function normalizeBoard(input: any, kind: StoryKind, assets?: Map<string, AssetInfo>): Board {
     const characters: Character[] = [];
     const usedIds = new Set<string>();
     for (const [i, c] of (Array.isArray(input?.characters) ? input.characters : []).slice(0, 20).entries()) {
@@ -121,8 +168,9 @@ export function normalizeBoard(input: any, kind: StoryKind): Board {
             .filter((l: Line) => l.text);
         const onScreen = text(s?.onScreen, 80);
         const visual = text(s?.visual, 400);
-        if (!visual && !lines.length && !onScreen) continue;
-        const durationS = estimateSceneSeconds(lines, onScreen);
+        const asset = normalizeSceneAsset(s?.asset, assets);
+        if (!visual && !lines.length && !onScreen && !asset) continue;
+        const durationS = estimateSceneSeconds(lines, onScreen, clipSeconds(asset, asset ? assets?.get(asset.id) : undefined));
         if (total + durationS > MAX_SECONDS + 0.01) break; // the rest wouldn't fit in 60 s
         total += durationS;
         scenes.push({
@@ -133,6 +181,7 @@ export function normalizeBoard(input: any, kind: StoryKind): Board {
             lines,
             durationS,
             locked: s?.locked === true,
+            asset,
         });
     }
     // Scene ids must be unique (regeneration and locking address scenes by id).

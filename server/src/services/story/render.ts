@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FFMPEG, probe, run } from '../ffmpeg-runner.js';
-import { type Board, type Scene, MAX_SECONDS, speakerName, voiceFor, WORDS_PER_SECOND } from './schema';
+import { type Board, type Scene, MAX_CLIP_SECONDS, MAX_SECONDS, speakerName, voiceFor, WORDS_PER_SECOND } from './schema';
 
 export const RENDER_DIR = path.join(os.tmpdir(), 'kengan-renders');
 const W = 1080;
@@ -21,9 +21,19 @@ const H = 1920;
 const FPS = 30;
 const GAP = 0.3; // pause between lines
 
+/** One of the user's own files, copied locally for rendering. */
+export interface LocalAsset {
+    kind: 'image' | 'video';
+    path: string;
+    duration: number;
+    hasAudio: boolean;
+}
+
 export interface RenderDeps {
     image?: (prompt: string) => Promise<Buffer>;
     speech?: (text: string, voice: string) => Promise<Buffer>;
+    /** Copies the user's asset `id` into `dir` and describes it (scenes with an asset use it). */
+    asset?: (id: string, dir: string) => Promise<LocalAsset>;
     onProgress?: (fraction: number, stage: string) => void;
 }
 export interface RenderResult {
@@ -126,11 +136,27 @@ export async function renderStory(board: Board, deps: RenderDeps = {}): Promise<
             const share = 0.9 / board.scenes.length;
             const base = i * share;
 
-            // 1. Picture
+            // 1. Picture: the user's own image or clip if the scene has one, else an AI picture.
             progress(base, `Scene ${i + 1}: picture`);
-            const img = path.join(work, `img_${i}.png`);
+            let img = path.join(work, `img_${i}.png`);
             let haveImage = false;
-            if (deps.image) {
+            let clip: (LocalAsset & { start: number; length: number; keepAudio: boolean }) | null = null;
+            if (scene.asset && deps.asset) {
+                try {
+                    const local = await deps.asset(scene.asset.id, work);
+                    if (local.kind === 'image') {
+                        img = local.path;
+                        haveImage = true;
+                    } else {
+                        const start = Math.min(scene.asset.start, Math.max(0, local.duration - 0.5));
+                        const end = Math.min(scene.asset.end ?? local.duration, local.duration, start + MAX_CLIP_SECONDS);
+                        clip = { ...local, start, length: Math.max(0.5, end - start), keepAudio: scene.asset.audio && local.hasAudio };
+                    }
+                } catch {
+                    warnings.add("Some of your media couldn't be read, so those scenes use a generated picture instead.");
+                }
+            }
+            if (!haveImage && !clip && deps.image) {
                 try {
                     fs.writeFileSync(img, await deps.image(imagePrompt(board, scene)));
                     haveImage = true;
@@ -138,7 +164,7 @@ export async function renderStory(board: Board, deps: RenderDeps = {}): Promise<
                     warnings.add('Some pictures could not be generated, so those scenes use a plain background.');
                 }
             }
-            if (!haveImage) {
+            if (!haveImage && !clip) {
                 // A dark gradient that suits both drama and ads.
                 await run(FFMPEG, ['-hide_banner', '-y', '-f', 'lavfi', '-i', `gradients=s=${W}x${H}:c0=0x1b1035:c1=0x0d3b4f:x0=0:y0=0:x1=${W}:y1=${H}:d=1`, '-frames:v', '1', img], { cwd: work });
             }
@@ -164,7 +190,7 @@ export async function renderStory(board: Board, deps: RenderDeps = {}): Promise<
                 timings.push({ start: t, end: t + dur, file });
                 t += dur + GAP;
             }
-            const duration = Math.min(MAX_SECONDS - elapsed, Math.max(2, (timings[timings.length - 1]?.end ?? 0) + 0.5, scene.onScreen ? 2.5 : 0));
+            const duration = Math.min(MAX_SECONDS - elapsed, Math.max(2, (timings[timings.length - 1]?.end ?? 0) + 0.5, scene.onScreen ? 2.5 : 0, clip?.length ?? 0));
             if (duration < 0.5) break;
 
             // 3. Scene audio: each voiced line placed at its start time over silence.
@@ -172,7 +198,15 @@ export async function renderStory(board: Board, deps: RenderDeps = {}): Promise<
             const voiced = timings.filter((x) => x.file);
             const inputs = voiced.flatMap((x) => ['-i', x.file as string]);
             const mix = voiced.map((x, k) => `[${k + 1}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${Math.round(x.start * 1000)}:all=1[a${k}]`);
-            const filter = voiced.length ? `${mix.join(';')};[0:a]${voiced.map((_, k) => `[a${k}]`).join('')}amix=inputs=${voiced.length + 1}:duration=first:normalize=0[out]` : '[0:a]anull[out]';
+            const labels = voiced.map((_, k) => `[a${k}]`);
+            if (clip?.keepAudio) {
+                // Under speech the clip's sound is lowered; on its own it plays at full level.
+                const k = voiced.length + 1;
+                inputs.push('-ss', clip.start.toFixed(3), '-t', clip.length.toFixed(3), '-i', clip.path);
+                mix.push(`[${k}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${voiced.length ? 0.35 : 1}[clipa]`);
+                labels.push('[clipa]');
+            }
+            const filter = labels.length ? `${mix.join(';')};[0:a]${labels.join('')}amix=inputs=${labels.length + 1}:duration=first:normalize=0[out]` : '[0:a]anull[out]';
             await run(FFMPEG, ['-hide_banner', '-y', '-f', 'lavfi', '-t', duration.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo', ...inputs, '-filter_complex', filter, '-map', '[out]', '-t', duration.toFixed(3), sceneAudio], { cwd: work });
 
             // 4. Captions
@@ -183,8 +217,19 @@ export async function renderStory(board: Board, deps: RenderDeps = {}): Promise<
             const frames = Math.max(1, Math.round(duration * FPS));
             const zoom = i % 2 === 0 ? `1+0.10*on/${frames}` : `1.10-0.10*on/${frames}`;
             const out = `scene_${i}.mp4`;
+            if (clip) {
+                await run(FFMPEG, [
+                    '-hide_banner', '-y', '-ss', clip.start.toFixed(3), '-t', clip.length.toFixed(3), '-i', clip.path, '-i', sceneAudio,
+                    '-filter_complex', `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=${FPS},tpad=stop_mode=clone:stop_duration=${MAX_SECONDS},trim=duration=${duration.toFixed(3)},setpts=PTS-STARTPTS,subtitles=subs_${i}.ass,format=yuv420p[v]`,
+                    '-map', '[v]', '-map', '1:a', '-t', duration.toFixed(3),
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', String(FPS), '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', out,
+                ], { cwd: work });
+                clips.push(out);
+                elapsed += duration;
+                continue;
+            }
             await run(FFMPEG, [
-                '-hide_banner', '-y', '-loop', '1', '-framerate', String(FPS), '-i', `img_${i}.png`, '-i', sceneAudio,
+                '-hide_banner', '-y', '-loop', '1', '-framerate', String(FPS), '-i', path.relative(work, img) || img, '-i', sceneAudio,
                 '-filter_complex', `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,zoompan=z='${zoom}':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${W}x${H}:fps=${FPS},subtitles=subs_${i}.ass,format=yuv420p[v]`,
                 '-map', '[v]', '-map', '1:a', '-t', duration.toFixed(3),
                 '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', String(FPS), '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', out,

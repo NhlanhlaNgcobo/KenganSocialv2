@@ -7,18 +7,27 @@
  *  POST /:id/review  run the editor again                                           1 AI credit
  *  POST /:id/render  make the video (images, voices, captions, mastering)           1 render
  *
+ *  GET/POST /assets, PATCH/DELETE /assets/:assetId   the workspace's own images and clips, used in
+ *                    scenes instead of AI pictures and stitched into the video
+ *
  * Writing and rendering run in the background; the app polls GET /:id.
  */
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../utils/firestore';
 import { withWorkspace } from '../middleware/withWorkspace';
 import { consumeUsage, planRateLimit, refundUsage } from '../middleware/planGate';
 import { requireEditor, requireWorkspace, route } from '../services/marketing/http';
 import { AD_FRAMEWORKS, AD_LENGTHS, DRAMA_GENRES, normalizeBoard, totalSeconds, VOICES, type AdFramework, type StoryKind } from '../services/story/schema';
-import { regenerateScene, reviewAndImprove, writeDraft, type AdInput, type DramaInput } from '../services/story/writer';
+import { regenerateScene, reviewAndImprove, writeDraft, type AdInput, type DramaInput, type MediaForWriter } from '../services/story/writer';
+import { assetInfo, fetchAssetTo, IMAGE_TYPES, MAX_ASSETS, MAX_VIDEO_BYTES, removeAssetFiles, storeAsset, VIDEO_TYPES, type StoryAsset } from '../services/story/assets';
+import { probe } from '../services/ffmpeg-runner.js';
+import { pilotUploadCap } from '../middleware/pilotUpload.js';
 import { renderStory } from '../services/story/render';
 import { enqueueClipJob } from '../services/clips/queue.js';
 import { generateImage, imageGenerationAvailable } from '../services/marketing/image-gen.js';
@@ -29,6 +38,22 @@ import { uploadLocalFile } from '../services/storage.service.js';
 const router = express.Router();
 router.use(withWorkspace, requireWorkspace);
 const projects = () => db.collection('story_projects');
+const assetsCol = () => db.collection('story_assets');
+const upload = multer({
+    dest: os.tmpdir(),
+    limits: { fileSize: MAX_VIDEO_BYTES, files: 1 },
+    fileFilter: (_req, file, cb) => cb(null, [...IMAGE_TYPES, ...VIDEO_TYPES].includes(file.mimetype)),
+});
+
+async function workspaceAssets(workspaceId: string): Promise<StoryAsset[]> {
+    const snap = await assetsCol().where('workspaceId', '==', workspaceId).get();
+    return snap.docs.map((d) => d.data() as StoryAsset).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+const infoMap = (assets: StoryAsset[]) => new Map(assets.map((a) => [a.id, assetInfo(a)]));
+const forWriter = (assets: StoryAsset[], ids: unknown): MediaForWriter[] => {
+    const want = new Set(Array.isArray(ids) ? ids.map(String) : []);
+    return assets.filter((a) => want.has(a.id)).slice(0, 12).map((a) => ({ ...assetInfo(a), name: a.name, note: a.note }));
+};
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 async function own(req: Request) {
@@ -83,6 +108,46 @@ router.get('/options', (_req, res) => {
     });
 });
 
+// ── Media library ──
+router.get('/assets', route(async (req, res) => {
+    res.json({ assets: await workspaceAssets((req as any).workspaceId) });
+}));
+
+router.post('/assets', requireEditor, pilotUploadCap, upload.single('file'), route(async (req, res) => {
+    const file = (req as any).file as Express.Multer.File | undefined;
+    if (!file) throw Object.assign(new Error('Upload a JPG, PNG or WebP image, or an MP4, MOV or WebM clip.'), { status: 400 });
+    try {
+        const workspaceId = (req as any).workspaceId;
+        const count = (await assetsCol().where('workspaceId', '==', workspaceId).count().get()).data().count;
+        if (count >= MAX_ASSETS) throw Object.assign(new Error(`Your library holds up to ${MAX_ASSETS} files. Delete some first.`), { status: 409 });
+        const asset = await storeAsset({ workspaceId, uid: (req as any).uid, filePath: file.path, mime: file.mimetype, bytes: file.size, name: req.body?.name || file.originalname.replace(/\.[^.]+$/, ''), note: req.body?.note || '' });
+        await assetsCol().doc(asset.id).set(asset);
+        res.status(201).json({ asset });
+    } finally {
+        fs.rm(file.path, { force: true }, () => {});
+    }
+}));
+
+router.patch('/assets/:assetId', requireEditor, route(async (req, res) => {
+    const ref = assetsCol().doc(String(req.params.assetId));
+    const doc = await ref.get();
+    if (!doc.exists || doc.data()?.workspaceId !== (req as any).workspaceId) throw Object.assign(new Error('File not found.'), { status: 404 });
+    const patch: Record<string, string> = {};
+    if (typeof req.body?.name === 'string') patch.name = clean(req.body.name, 80) || doc.data()!.name;
+    if (typeof req.body?.note === 'string') patch.note = clean(req.body.note, 160);
+    await ref.update(patch);
+    res.json({ asset: { ...doc.data(), ...patch } });
+}));
+
+router.delete('/assets/:assetId', requireEditor, route(async (req, res) => {
+    const ref = assetsCol().doc(String(req.params.assetId));
+    const doc = await ref.get();
+    if (!doc.exists || doc.data()?.workspaceId !== (req as any).workspaceId) throw Object.assign(new Error('File not found.'), { status: 404 });
+    await removeAssetFiles(doc.data() as StoryAsset);
+    await ref.delete();
+    res.json({ ok: true }); // scenes that used it fall back to a generated picture
+}));
+
 router.get('/', route(async (req, res) => {
     const snap = await projects().where('workspaceId', '==', (req as any).workspaceId).get();
     const list = snap.docs
@@ -102,6 +167,9 @@ router.post('/', requireEditor, planRateLimit(), route(async (req, res) => {
     const kind: StoryKind = req.body?.kind === 'ad' ? 'ad' : 'drama';
     const input = kind === 'drama' ? dramaInput(req.body) : adInput(req.body);
     if (!aiConfigured()) throw Object.assign(new Error('No text AI is set up on the server (AI_PROVIDER=ollama or an API key).'), { status: 503 });
+    const library = await workspaceAssets((req as any).workspaceId);
+    const media = forWriter(library, req.body?.assetIds);
+    (input as any).assetIds = media.map((m) => m.id);
     await charge(req, 2);
     const id = uuidv4();
     const now = new Date().toISOString();
@@ -110,8 +178,8 @@ router.post('/', requireEditor, planRateLimit(), route(async (req, res) => {
     res.status(202).json({ id, status: 'writing' });
     (async () => {
         try {
-            const draft = await writeDraft(kind, input);
-            const board = await reviewAndImprove(draft);
+            const draft = await writeDraft(kind, input, undefined, media);
+            const board = await reviewAndImprove(draft, undefined, 80, media);
             await ref.update({ board, title: board.title, status: 'draft', updatedAt: new Date().toISOString() });
         } catch (err: any) {
             await refundUsage((req as any).workspaceId, (req as any).plan || 'starter', 'aiCalls', 2);
@@ -123,7 +191,8 @@ router.post('/', requireEditor, planRateLimit(), route(async (req, res) => {
 router.put('/:id/board', requireEditor, route(async (req, res) => {
     const { ref, data } = await own(req);
     if (!data.board) throw Object.assign(new Error('Wait for the draft first.'), { status: 409 });
-    const board = { ...normalizeBoard(req.body?.board, data.kind), review: data.board.review || null };
+    const library = await workspaceAssets((req as any).workspaceId);
+    const board = { ...normalizeBoard(req.body?.board, data.kind, infoMap(library)), review: data.board.review || null };
     if (!board.scenes.length) throw Object.assign(new Error('Keep at least one scene.'), { status: 400 });
     await ref.update({ board, title: board.title, updatedAt: new Date().toISOString() });
     res.json({ board });
@@ -135,7 +204,8 @@ router.post('/:id/scenes/:sceneId/regenerate', requireEditor, planRateLimit(), r
     const instruction = clean(req.body?.instruction, 300) || 'Make it more gripping and tighter.';
     await charge(req, 1);
     try {
-        const board = await regenerateScene(data.board, String(req.params.sceneId), instruction);
+        const library = await workspaceAssets((req as any).workspaceId);
+        const board = await regenerateScene(data.board, String(req.params.sceneId), instruction, undefined, forWriter(library, data.input?.assetIds));
         await ref.update({ board, updatedAt: new Date().toISOString() });
         res.json({ board });
     } catch (err) {
@@ -148,7 +218,8 @@ router.post('/:id/review', requireEditor, planRateLimit(), route(async (req, res
     const { ref, data } = await own(req);
     if (!data.board) throw Object.assign(new Error('Wait for the draft first.'), { status: 409 });
     await charge(req, 1);
-    const board = await reviewAndImprove(data.board);
+    const library = await workspaceAssets((req as any).workspaceId);
+    const board = await reviewAndImprove(data.board, undefined, 80, forWriter(library, data.input?.assetIds));
     await ref.update({ board, updatedAt: new Date().toISOString() });
     res.json({ board });
 }));
@@ -165,6 +236,7 @@ router.post('/:id/render', requireEditor, route(async (req, res) => {
     res.status(202).json({ status: 'queued' });
 
     const board = data.board;
+    const library = new Map((await workspaceAssets(workspaceId)).map((a) => [a.id, a]));
     const voice = providerStatus().voice;
     const images = imageGenerationAvailable();
     let last = 0;
@@ -173,6 +245,14 @@ router.post('/:id/render', requireEditor, route(async (req, res) => {
         const result = await renderStory(board, {
             image: images ? async (prompt) => (await generateImage({ prompt, tier: 'free', aspect: '9:16' })).buffer : undefined,
             speech: voice ? async (text, voiceId) => (await createSpeech(text, voiceId)).audio : undefined,
+            asset: async (assetId, dir) => {
+                const a = library.get(assetId);
+                if (!a) throw new Error('missing asset');
+                const dest = path.join(dir, `asset_${a.id}${path.extname(new URL(a.mediaUrl, 'http://x').pathname) || (a.kind === 'image' ? '.jpg' : '.mp4')}`);
+                if (!fs.existsSync(dest)) await fetchAssetTo(a, dest);
+                const info = a.kind === 'video' ? await probe(dest).catch(() => null) : null;
+                return { kind: a.kind, path: dest, duration: info?.duration || a.duration, hasAudio: !!info?.hasAudio };
+            },
             onProgress: (f, stage) => {
                 if (Date.now() - last < 1500) return;
                 last = Date.now();

@@ -20,6 +20,16 @@
    - loudness measured (EBU R128) and set to −14 LUFS with a limiter; hard cap 60 s; 1080×1920 H.264/AAC
    - stored with the existing storage driver; preview and download in the page
 
+## Your own media
+
+**Your media** (top of the page) is the workspace's library of its own images (JPG/PNG/WebP, 15 MB) and clips (MP4/MOV/WebM, 3 min, 300 MB), up to 60 files, each with a name and a short note ("product front, white background", "our gym, warm-up"). Files go through the normal storage driver into `workspaces/<ws>/story/assets/`; metadata in Firestore `story_assets`.
+
+- **Writing**: tick which media to use; the writer is told what each file shows and places it on the scenes it fits (`"asset": {"id", "start", "end"}`), preferring it over generated pictures. References to anything outside the workspace's library are dropped.
+- **Editing**: each scene card has a **Picture** picker (AI picture, or one of your files); clips get **From / To** seconds and a **Clip sound** switch.
+- **Rendering**: an image is used instead of an AI picture (same slow push-in); a clip is trimmed to its in/out points (at most 15 s), cropped to 9:16, and holds its last frame if the scene's lines run longer. With **Clip sound** on, its audio plays under the voices (or at full level if nobody speaks). A file that can't be read falls back to a generated picture, with a warning.
+
+Code: `services/story/assets.ts` (upload checks, posters, storage, workspace-checked reads), routes in `routes/story.ts` (`/api/story/assets`).
+
 Every input and AI reply goes through `normalizeBoard` (`schema.ts`): ≤ 4 characters, ≤ 10 scenes, ≤ 6 lines per scene, scenes that would pass 60 s are dropped, unknown speakers become the narrator, unknown voices are replaced.
 
 ## Credits
@@ -32,8 +42,8 @@ Draft + review: 2 AI credits · rewrite one scene or re-review: 1 · make the vi
 
 ## Not yet
 
-Music bed, AI video clips (image-to-video), lip-sync, using the product's own photos in ad scenes, and series memory across episodes (today "previously" is typed in).
+Music bed, AI video clips (image-to-video), lip-sync, and series memory across episodes (today "previously" is typed in).
 
 ## Tests
 
-`server/tests/security/story.test.ts` — board limits and cleaning; writer draft, editor review (weak unlocked scenes only) and single-scene rewrite with a fake AI; a real FFmpeg render (size, length, voices, picture fallback, −14 ± 2 LUFS, captions-only mode).
+`server/tests/security/story.test.ts` and `story-assets.test.ts` — board limits and cleaning; writer draft, editor review (weak unlocked scenes only) and single-scene rewrite with a fake AI; a real FFmpeg render (size, length, voices, picture fallback, −14 ± 2 LUFS, captions-only mode).
