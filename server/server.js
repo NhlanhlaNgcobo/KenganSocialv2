@@ -35,6 +35,7 @@ import webhooksRoutes from './src/routes/webhooks.routes.js';
 import manualEditRoutes from './src/routes/manual-edit.routes.js';
 import { startPostRecovery, stopPostQueue } from './src/queues/postQueue.ts';
 import autopilotRoutes from './src/routes/autopilot.ts';
+import storyRoutes from './src/routes/story.ts';
 import { autopilotEnabled, startAutopilotScheduler } from './src/services/autopilot/runner.ts';
 import { aiFeatureStatus } from './src/config/ai-features.ts';
 import connectionsRouter, { startTokenRefreshCron } from './src/routes/connections.ts';
@@ -213,6 +214,8 @@ app.use('/api/audiomack', audiomackRoutes);
 app.use('/api/lyrics', lyricsRoutes);
 // Autopilot: approved YouTube sources → clips → Shorts (AUTOPILOT=on).
 app.use('/api/autopilot', autopilotRoutes);
+// Story Studio: short dramas and video ads up to 60 s.
+app.use('/api/story', storyRoutes);
 
 // Background jobs act on shared data (Firestore). BACKGROUND_JOBS=off lets a second copy of the
 // API (a local run against the live project) serve requests without recovering, retrying or

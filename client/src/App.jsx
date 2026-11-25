@@ -52,6 +52,7 @@ const MarketingPage = lazy(() => import('./pages/Marketing/MarketingPage'));
 const ClientsPage = lazy(() => import('./pages/Clients/ClientsPage'));
 const PilotAdminPage = lazy(() => import('./pages/PilotAdminPage'));
 const AutopilotPage = lazy(() => import('./pages/AutopilotPage'));
+const StoryStudioPage = lazy(() => import('./pages/StoryStudioPage'));
 const ReviewPage = lazy(() => import('./pages/Review/ReviewPage'));
 
 function App() {
@@ -128,6 +129,7 @@ function App() {
                 {/* Private pilot admin (server checks the pilotAdmin claim) */}
                 <Route path="pilot-admin" element={<PilotAdminPage />} />
                 <Route path="autopilot" element={<AutopilotPage />} />
+                <Route path="story" element={<StoryStudioPage />} />
                 {/* Video editor moved to /editor for full-screen layout */}
               </Route>
 

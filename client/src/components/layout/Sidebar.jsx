@@ -7,6 +7,7 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import {
     BadgeCheck,
     Bot,
+    Drama,
     BarChart3,
     Calendar,
     ChevronLeft,
@@ -48,6 +49,7 @@ const NAV_GROUPS = [
         items: [
             { label: 'Clips', icon: Film, path: '/dashboard/clips' },
             { label: 'Autopilot', icon: Bot, path: '/dashboard/autopilot' },
+            { label: 'Story Studio', icon: Drama, path: '/dashboard/story' },
             { label: 'Video editor', icon: Scissors, path: '/editor' },
             { label: 'Repurpose', icon: Repeat2, path: '/dashboard/repurpose' },
             { label: 'Launch video', icon: Clapperboard, path: '/dashboard/launch' },
