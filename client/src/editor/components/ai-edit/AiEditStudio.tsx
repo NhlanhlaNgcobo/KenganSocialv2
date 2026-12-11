@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, Loader2, PencilLine, Sparkles, Upload, Wand2, X } from 'lucide-react';
+import { CheckCircle2, CopyPlus, Download, Film, Loader2, PencilLine, Plus, Sparkles, Upload, Wand2, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
-import { formatDuration, type EditOptions } from '../../lib/ai-edit';
+import { formatDuration, type EditOptions, type StyleProfile } from '../../lib/ai-edit';
 import { useAiEditStore } from '../../stores/ai-edit-store';
 import { useMediaStore } from '../../stores/media-store';
 import { useProjectStore } from '../../stores/project-store';
@@ -29,6 +29,72 @@ function Toggle({ on, onChange, label, hint }: { on: boolean; onChange: (v: bool
                 <small>{hint}</small>
             </span>
         </label>
+    );
+}
+
+/** A saved template's references and versions: add references, remove one, save a copy as the next version. */
+function TemplateReferences({ style }: { style: StyleProfile }) {
+    const { setBuilderTarget, newVersion, removeReference, analysis } = useAiEditStore();
+    const notify = useUiStore((s) => s.notify);
+    const [versionName, setVersionName] = useState<string | null>(null);
+    const refs = style.references || [];
+    const suggested = /\sv(\d+)$/i.test(style.name) ? style.name.replace(/v(\d+)$/i, (_m, n) => `v${Number(n) + 1}`) : `${style.name} v2`;
+
+    const saveVersion = async () => {
+        try {
+            await newVersion(style.id, (versionName || '').trim() || suggested);
+            setVersionName(null);
+            notify('Saved as a new version. The original template is unchanged.', 'success');
+        } catch (e) {
+            notify((e as Error).message, 'error');
+        }
+    };
+
+    return (
+        <div className="aie-refs">
+            <div className="aie-refs__head">
+                <h5>
+                    {refs.length ? `Learned from ${refs.length} reference${refs.length === 1 ? '' : 's'}` : 'Learned from 1 reference'}
+                    {style.version ? <span className="aie-refs__version">v{style.version}</span> : null}
+                </h5>
+                <div className="aie-refs__actions">
+                    <button className="ke-btn ke-btn--sm" onClick={() => setBuilderTarget(style.id)} disabled={analysis.running} title="Add more edited videos or links to this template">
+                        <Plus size={13} /> Add references
+                    </button>
+                    <button className="ke-btn ke-btn--sm" onClick={() => setVersionName(versionName === null ? suggested : null)} title="Copy this template to change it without losing the original">
+                        <CopyPlus size={13} /> Save as new version
+                    </button>
+                </div>
+            </div>
+            {versionName !== null ? (
+                <div className="aie-refs__version-form">
+                    <input className="ke-input" autoFocus value={versionName} maxLength={48} onChange={(e) => setVersionName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveVersion()} />
+                    <button className="ke-btn ke-btn--primary ke-btn--sm" onClick={saveVersion}>
+                        Save
+                    </button>
+                </div>
+            ) : null}
+            {refs.length ? (
+                <ul>
+                    {refs.map((r) => (
+                        <li key={r.id}>
+                            <span className="aie-refs__thumb">{r.thumbnail ? <img src={r.thumbnail} alt="" /> : <Film size={14} />}</span>
+                            <span className="aie-refs__label" title={r.source.url || r.source.title || ''}>
+                                {r.source.title || (r.source.type === 'link' ? r.source.platform || 'Link' : 'Uploaded video')}
+                            </span>
+                            <button
+                                className="ke-icon-btn"
+                                title={refs.length === 1 ? 'A template needs at least one reference' : 'Remove this reference (the template is recalculated)'}
+                                disabled={refs.length === 1}
+                                onClick={() => removeReference(style.id, r.id).catch((e) => notify((e as Error).message, 'error'))}
+                            >
+                                <X size={13} />
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            ) : null}
+        </div>
     );
 }
 
@@ -129,6 +195,7 @@ export function AiEditStudio() {
                                 </div>
                                 <p className="aie-detail__summary">{style.summary}</p>
                                 <StyleFacts style={style} />
+                                {isSaved ? <TemplateReferences style={style} /> : null}
                             </div>
                         ) : (
                             <p className="ke-muted">Pick or learn a style on the left.</p>

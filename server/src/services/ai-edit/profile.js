@@ -171,7 +171,7 @@ export function profileFromMetrics(m, words = []) {
     };
 }
 
-function describe(profile) {
+export function describe(profile) {
     const p = profile;
     const parts = [
         `${p.pacing.label} pacing (about ${p.pacing.avgShotSec}s per shot, pauses over ${p.pacing.maxPauseSec}s cut)`,

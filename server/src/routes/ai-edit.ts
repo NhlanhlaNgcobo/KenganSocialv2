@@ -15,6 +15,7 @@ import { getUploadPath } from '../services/manual-edit.service.js';
 import { jobs } from '../services/ai-edit/jobs.js';
 import { enqueueAiEdit } from '../services/jobs/ai-edit-queue';
 import { PRESETS, sanitizeProfile } from '../services/ai-edit/profile.js';
+import { asTemplate, cleanName, MAX_REFERENCES, MAX_TEMPLATES, newVersion, withChanges, withoutReference } from '../services/ai-edit/templates.js';
 import { COMING_SOON, aiFeature } from '../config/ai-features';
 
 /**
@@ -22,9 +23,14 @@ import { COMING_SOON, aiFeature } from '../config/ai-features';
  *
  *  GET    /api/ai-edit/presets                 built-in styles
  *  GET    /api/ai-edit/styles                  this workspace's saved styles
- *  POST   /api/ai-edit/styles/analyze          { url } or multipart "video" → { jobId }   learn a style from a reference
- *  PATCH  /api/ai-edit/styles/:id              { ...profile }   rename or adjust a saved style
+ *  POST   /api/ai-edit/styles/analyze          { url } or multipart "video", plus { name } for a new template or
+ *                                              { templateId } to add this reference to one → { jobId }
+ *  PATCH  /api/ai-edit/styles/:id              { name, ...profile }   rename, or adjust (kept as overrides on top of the references)
+ *  POST   /api/ai-edit/styles/:id/versions     { name? }   save a copy as the next version ("Podcast" → "Podcast v2")
+ *  DELETE /api/ai-edit/styles/:id/references/:refId
  *  DELETE /api/ai-edit/styles/:id
+ *
+ * Saved styles are edit templates (services/ai-edit/templates.js): one or more references combined.
  *  POST   /api/ai-edit/edits                   { sourceUploadId, styleId | presetId, options } → { jobId }
  *  GET    /api/ai-edit/jobs/:id                progress; result (styleId or plan) when completed
  *
@@ -74,7 +80,10 @@ router.get(
 
 router.post(
     '/styles/analyze',
-    (_req: Request, res: Response, next: NextFunction) => (aiFeature('styleLearning') ? next() : res.status(403).json({ error: 'FEATURE_COMING_SOON', message: COMING_SOON })),
+    // Measuring a reference needs no paid AI, so templates work with the AI part switched off.
+    // STYLE_TEMPLATES=off restores the old behaviour (learning only with the styleLearning AI feature on).
+    (_req: Request, res: Response, next: NextFunction) =>
+        process.env.STYLE_TEMPLATES !== 'off' || aiFeature('styleLearning') ? next() : res.status(403).json({ error: 'FEATURE_COMING_SOON', message: COMING_SOON }),
     planRateLimit(),
     (req, res, next) => {
         fs.mkdirSync(IMPORT_DIR, { recursive: true });
@@ -92,12 +101,38 @@ router.post(
         const file = (req as any).file as Express.Multer.File | undefined;
         const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
         if (!file && !url) throw fail(400, 'Paste a video link or upload a video that shows the editing style.');
+        const discard = () => file && fs.rm(file.path, { force: true }, () => {});
         if (!file && !/^https?:\/\//i.test(url)) throw fail(400, 'Paste a full video link (https://…).');
 
-        const usage = await consumeUsage(workspaceId, plan, 'aiCalls', 5);
-        if (!usage.ok) {
-            if (file) fs.rm(file.path, { force: true }, () => {});
-            return res.status(usage.status).json(usage.body);
+        // A reference goes into an existing template, or starts a new one with the given name.
+        const templateId = typeof req.body?.templateId === 'string' ? req.body.templateId : '';
+        const name = cleanName(req.body?.name);
+        if (templateId) {
+            const doc = await stylesCol(req).doc(templateId).get();
+            if (!doc.exists) {
+                discard();
+                throw fail(404, 'That template no longer exists.');
+            }
+            if ((asTemplate({ ...doc.data(), id: doc.id }).references || []).length >= MAX_REFERENCES) {
+                discard();
+                throw fail(409, `A template can learn from up to ${MAX_REFERENCES} references. Save a new version or remove one first.`);
+            }
+        } else {
+            const count = (await stylesCol(req).limit(MAX_TEMPLATES).get()).size;
+            if (count >= MAX_TEMPLATES) {
+                discard();
+                throw fail(409, `You can keep up to ${MAX_TEMPLATES} templates. Delete one you no longer use.`);
+            }
+        }
+
+        // Credits only for the optional AI naming; the measurements themselves are free.
+        const aiCost = aiFeature('styleLearning') ? 5 : 0;
+        if (aiCost) {
+            const usage = await consumeUsage(workspaceId, plan, 'aiCalls', aiCost);
+            if (!usage.ok) {
+                discard();
+                return res.status(usage.status).json(usage.body);
+            }
         }
 
         const ref = jobs().doc(uuidv4());
@@ -115,10 +150,20 @@ router.post(
         });
         const source = file ? { type: 'upload', title: path.parse(file.originalname || 'Reference').name.slice(0, 80) } : { type: 'link', url };
         try {
-            await enqueueAiEdit(ref.id, 'style', { videoPath: file?.path || '', outputDir: IMPORT_DIR, source, workspaceId, uid: (req as any).uid, plan: mediaPlan(workspaceId, plan) });
+            await enqueueAiEdit(ref.id, 'style', {
+                videoPath: file?.path || '',
+                outputDir: IMPORT_DIR,
+                source,
+                workspaceId,
+                uid: (req as any).uid,
+                plan: mediaPlan(workspaceId, plan),
+                name,
+                templateId: templateId || null,
+            });
         } catch {
             await ref.update({ status: 'failed', stage: 'Queue unavailable' });
-            await refundUsage(workspaceId, plan, 'aiCalls', 5);
+            discard();
+            if (aiCost) await refundUsage(workspaceId, plan, 'aiCalls', aiCost);
             throw fail(503, 'Processing queue is unavailable. Please retry shortly.');
         }
         res.status(202).json({ jobId: ref.id });
@@ -131,8 +176,35 @@ router.patch(
         const ref = stylesCol(req).doc(String(req.params.id));
         const doc = await ref.get();
         if (!doc.exists) throw fail(404, 'That style no longer exists.');
-        const merged = sanitizeProfile({ ...doc.data(), ...req.body, source: doc.data()?.source });
-        await ref.set({ ...merged, updatedAt: new Date().toISOString() }, { merge: true });
+        await ref.set(withChanges({ ...doc.data(), id: doc.id }, req.body || {}));
+        res.json({ style: publicStyle(await ref.get()) });
+    })
+);
+
+router.post(
+    '/styles/:id/versions',
+    route(async (req, res) => {
+        const doc = await stylesCol(req).doc(String(req.params.id)).get();
+        if (!doc.exists) throw fail(404, 'That template no longer exists.');
+        if ((await stylesCol(req).limit(MAX_TEMPLATES).get()).size >= MAX_TEMPLATES) throw fail(409, `You can keep up to ${MAX_TEMPLATES} templates. Delete one you no longer use.`);
+        const ref = stylesCol(req).doc(uuidv4());
+        await ref.set(newVersion({ ...doc.data(), id: doc.id }, { id: ref.id, name: req.body?.name, createdBy: (req as any).uid }));
+        res.status(201).json({ style: publicStyle(await ref.get()) });
+    })
+);
+
+router.delete(
+    '/styles/:id/references/:refId',
+    route(async (req, res) => {
+        const ref = stylesCol(req).doc(String(req.params.id));
+        const doc = await ref.get();
+        if (!doc.exists) throw fail(404, 'That template no longer exists.');
+        try {
+            await ref.set(withoutReference({ ...doc.data(), id: doc.id }, String(req.params.refId)));
+        } catch (error: any) {
+            if (error.status) throw fail(error.status, error.message);
+            throw error;
+        }
         res.json({ style: publicStyle(await ref.get()) });
     })
 );

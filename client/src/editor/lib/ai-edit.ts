@@ -16,7 +16,12 @@ export interface StyleProfile {
     name: string;
     summary: string;
     thumbnail?: string | null;
-    source?: { type: 'preset' | 'link' | 'upload'; url?: string | null; title?: string | null; platform?: string | null };
+    source?: { type: 'preset' | 'link' | 'upload' | 'template'; url?: string | null; title?: string | null; platform?: string | null };
+    /** Edit templates: a named style learned from one or more references, with versions. */
+    kind?: 'template';
+    version?: number;
+    parentId?: string | null;
+    references?: TemplateReference[];
     format: { ratio: AspectRatio };
     pacing: { label: 'fast' | 'medium' | 'slow'; maxPauseSec: number; avgShotSec: number; cutsPerMinute?: number };
     zooms: { punchIns: boolean; perMinute: number; amount: number; slowZoom: boolean };
@@ -38,6 +43,16 @@ export interface StyleProfile {
     callouts: { enabled: boolean; perMinute: number };
     measured?: Record<string, number | null> | null;
 }
+
+export interface TemplateReference {
+    id: string;
+    source: { type: 'link' | 'upload' | string; title?: string | null; url?: string | null; platform?: string | null };
+    thumbnail?: string | null;
+    addedAt?: string;
+}
+
+/** Where a learned reference goes: a new template with this name, or an existing template. */
+export type LearnTarget = { name?: string; templateId?: string };
 
 export interface EditOptions {
     ratio: 'auto' | AspectRatio;
@@ -133,13 +148,22 @@ export const aiEditApi = {
     async styles(): Promise<StyleProfile[]> {
         return (await apiClient('/ai-edit/styles')).styles;
     },
-    async analyzeLink(url: string): Promise<string> {
-        return (await apiClient('/ai-edit/styles/analyze', { method: 'POST', body: { url } })).jobId;
+    async analyzeLink(url: string, target: LearnTarget = {}): Promise<string> {
+        return (await apiClient('/ai-edit/styles/analyze', { method: 'POST', body: { url, ...target } })).jobId;
     },
-    async analyzeFile(file: File): Promise<string> {
+    async analyzeFile(file: File, target: LearnTarget = {}): Promise<string> {
         const form = new FormData();
+        // Fields before the file, so they are parsed with it.
+        if (target.name) form.append('name', target.name);
+        if (target.templateId) form.append('templateId', target.templateId);
         form.append('video', file, file.name);
         return (await apiClient('/ai-edit/styles/analyze', { method: 'POST', body: form })).jobId;
+    },
+    async newVersion(id: string, name?: string): Promise<StyleProfile> {
+        return (await apiClient(`/ai-edit/styles/${encodeURIComponent(id)}/versions`, { method: 'POST', body: name ? { name } : {} })).style;
+    },
+    async removeReference(id: string, refId: string): Promise<StyleProfile> {
+        return (await apiClient(`/ai-edit/styles/${encodeURIComponent(id)}/references/${encodeURIComponent(refId)}`, { method: 'DELETE' })).style;
     },
     async updateStyle(id: string, patch: Partial<StyleProfile>): Promise<StyleProfile> {
         return (await apiClient(`/ai-edit/styles/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })).style;

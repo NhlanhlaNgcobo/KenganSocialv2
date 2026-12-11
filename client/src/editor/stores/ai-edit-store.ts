@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import { aiEditApi, applyEditPlan, DEFAULT_EDIT_OPTIONS, waitForJob, type EditOptions, type EditPlan, type StyleProfile } from '../lib/ai-edit';
+import { aiEditApi, applyEditPlan, DEFAULT_EDIT_OPTIONS, waitForJob, type EditOptions, type EditPlan, type LearnTarget, type StyleProfile } from '../lib/ai-edit';
+
+/** A reference waiting to be learned: a link or a file. */
+export type PendingReference = { url?: string; file?: File };
 import { useMediaStore } from './media-store';
 
 type Task = { stage: string; progress: number; error: string | null; running: boolean; code?: string };
@@ -27,6 +30,13 @@ interface AiEditState {
     setFootage: (id: string | null) => void;
     setOptions: (partial: Partial<EditOptions>) => void;
     analyze: (input: { url?: string; file?: File }) => Promise<void>;
+    /** Template the builder adds references to (null: a new template). */
+    builderTarget: string | null;
+    setBuilderTarget: (id: string | null) => void;
+    /** Learns each reference in turn into one template (new with `name`, or `templateId`). Returns failures. */
+    learn: (input: { name?: string; templateId?: string; references: PendingReference[] }) => Promise<{ failed: { label: string; error: string }[]; templateId: string | null }>;
+    newVersion: (id: string, name?: string) => Promise<void>;
+    removeReference: (id: string, refId: string) => Promise<void>;
     cancelAnalysis: () => void;
     removeStyle: (id: string) => Promise<void>;
     updateStyle: (id: string, patch: Partial<StyleProfile>) => Promise<void>;
@@ -46,6 +56,7 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     footageId: null,
     options: DEFAULT_EDIT_OPTIONS,
     analysis: IDLE,
+    builderTarget: null,
     edit: IDLE,
     plan: null,
     planMediaId: null,
@@ -89,6 +100,49 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
             set({ analysis: message === 'Cancelled' ? IDLE : { ...IDLE, error: message, code: (error as Error & { code?: string }).code } });
         }
     },
+    setBuilderTarget: (builderTarget) => set({ builderTarget }),
+
+    learn: async ({ name, templateId, references }) => {
+        get().controllers.analysis?.abort();
+        const controller = new AbortController();
+        set((s) => ({ controllers: { ...s.controllers, analysis: controller } }));
+        let target: string | null = templateId || null;
+        const failed: { label: string; error: string }[] = [];
+        const total = references.length;
+        for (const [i, ref] of references.entries()) {
+            if (controller.signal.aborted) break;
+            const label = ref.file ? ref.file.name : ref.url || 'reference';
+            const prefix = total > 1 ? `Reference ${i + 1} of ${total}: ` : '';
+            const progress = (p: number) => Math.round(((i + p / 100) / total) * 100);
+            set({ analysis: { stage: `${prefix}${ref.file ? 'Uploading' : 'Downloading'}`, progress: progress(2), error: null, running: true } });
+            try {
+                // The first reference that succeeds creates the template; the rest are added to it.
+                const into: LearnTarget = target ? { templateId: target } : { name };
+                const jobId = ref.file ? await aiEditApi.analyzeFile(ref.file, into) : await aiEditApi.analyzeLink(ref.url || '', into);
+                const job = await waitForJob(jobId, (j) => set({ analysis: { stage: `${prefix}${j.stage}`, progress: progress(j.progress), error: null, running: true } }), controller.signal);
+                target = job.styleId || target;
+            } catch (error) {
+                const message = (error as Error).message;
+                if (message === 'Cancelled') break;
+                failed.push({ label, error: message });
+            }
+        }
+        const styles = await aiEditApi.styles().catch(() => get().styles);
+        const summary = failed.length ? `${total - failed.length} of ${total} learned. ${failed.map((f) => `${f.label}: ${f.error}`).join(' ')}` : null;
+        set({ styles, selectedId: target || get().selectedId, builderTarget: null, analysis: summary ? { ...IDLE, error: summary } : IDLE });
+        return { failed, templateId: target };
+    },
+
+    newVersion: async (id, name) => {
+        const style = await aiEditApi.newVersion(id, name);
+        set((s) => ({ styles: [style, ...s.styles], selectedId: style.id }));
+    },
+
+    removeReference: async (id, refId) => {
+        const style = await aiEditApi.removeReference(id, refId);
+        set((s) => ({ styles: s.styles.map((st) => (st.id === id ? style : st)) }));
+    },
+
     cancelAnalysis: () => {
         get().controllers.analysis?.abort();
         set({ analysis: IDLE });

@@ -7,12 +7,16 @@ import { cloudTranscribe, useCloudTranscription } from '../clips/cloud-transcrib
 import { probe } from '../ffmpeg-runner.js';
 import { planEdit } from './planner.js';
 import { enrichProfile, profileFromMetrics, sanitizeProfile } from './profile.js';
+import { cleanName, newTemplate, referenceFrom, withReference } from './templates.js';
+import { aiFeature } from '../../config/ai-features.ts';
+import path from 'path';
 
 /**
  * AI Edit background jobs, run in this process one at a time (video analysis is CPU-heavy).
  * Progress lives in ai_edit_jobs/{id}; the client polls it.
  *
- *  style: reference video (link or upload) → measured, named editing style saved to the workspace
+ *  style: reference video (link or upload) → measured, then added to a new or existing edit template
+ *         (services/ai-edit/templates.js); the reference file is deleted once measured
  *  edit:  editor upload + style → edit plan the editor applies to its timeline
  */
 
@@ -34,6 +38,15 @@ function pythonError(error, what) {
     const detail = error.response?.data?.detail;
     const message = (typeof detail === 'object' ? detail?.message : detail) || error.response?.data?.error || error.message;
     return new Error(`${what} failed: ${message}`);
+}
+
+/** Deletes a reference video once measured, but only inside the import folder it was saved to. */
+export function removeReference(videoPath, outputDir) {
+    if (!videoPath || !outputDir) return false;
+    const rel = path.relative(path.resolve(outputDir), path.resolve(videoPath));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    fs.rm(videoPath, { force: true }, () => {});
+    return true;
 }
 
 async function stage(ref, stageName, progress, extra = {}) {
@@ -60,7 +73,7 @@ async function transcribe(videoPath, jobKey, workspaceId, plan) {
 
 /**
  * @param {FirebaseFirestore.DocumentReference} ref job document
- * @param {{ videoPath: string, removeAfter: boolean, source: object, workspaceId: string, uid: string, plan: string }} ctx
+ * @param {{ videoPath: string, outputDir: string, source: object, workspaceId: string, uid: string, plan: string, name?: string, templateId?: string }} ctx
  */
 export async function runStyleJob(ref, ctx) {
     const stop = heartbeat(ref);
@@ -88,21 +101,31 @@ export async function runStyleJob(ref, ctx) {
                 console.warn('[AI Edit] Reference transcription skipped:', error.message);
             }
 
-            await stage(ref, 'Naming the style', 80);
+            await stage(ref, 'Saving to the template', 80);
             const measured = profileFromMetrics(metrics, words);
             const keyframes = metrics.keyframes || [];
             const opening = words.filter((w) => w.start < 12).map((w) => w.text).join(' ');
-            const named = await enrichProfile(measured, { keyframes, transcript: opening, title: source.title || '' });
-            const profile = sanitizeProfile({ ...named, source });
+            // The AI fills in what pixels can't tell (caption case, hook type) only when style learning
+            // AI is switched on; the measurements alone make a complete template.
+            const named = aiFeature('styleLearning') ? await enrichProfile(measured, { keyframes, transcript: opening, title: source.title || '' }) : measured;
+            const reference = referenceFrom(sanitizeProfile({ ...named, source }), { id: ref.id, source, thumbnail: keyframes[1] || keyframes[0] || null });
 
-            const styleRef = db().collection('workspaces').doc(workspaceId).collection('edit_styles').doc(ref.id);
-            await styleRef.set({
-                id: styleRef.id,
-                ...profile,
-                thumbnail: keyframes[1] || keyframes[0] || null,
-                createdBy: uid,
-                createdAt: now(),
+            const templates = db().collection('workspaces').doc(workspaceId).collection('edit_styles');
+            const styleRef = ctx.templateId ? templates.doc(ctx.templateId) : templates.doc(ref.id);
+            await db().runTransaction(async (t) => {
+                const snap = await t.get(styleRef);
+                if (ctx.templateId) {
+                    if (!snap.exists) throw new Error('The template was deleted while this reference was being learned.');
+                    // Retried job: the reference is already in.
+                    if ((snap.data().references || []).some((r) => r.id === reference.id)) return;
+                    t.set(styleRef, withReference(snap.data(), reference, now()));
+                } else if (!snap.exists) {
+                    const name = cleanName(ctx.name) || (named.name && named !== measured ? named.name : '') || (source.title ? `${source.title.slice(0, 40)} style` : 'My template');
+                    t.set(styleRef, newTemplate({ id: styleRef.id, name, reference, createdBy: uid, now: now() }));
+                }
             });
+            // Only the measurements are kept: the reference video itself is deleted.
+            removeReference(videoPath, ctx.outputDir);
             await ref.update({ status: 'completed', stage: 'Done', progress: 100, styleId: styleRef.id, updatedAt: now() });
         } catch (error) {
             console.error(`[AI Edit] Style job ${ref.id} failed:`, error.message);
