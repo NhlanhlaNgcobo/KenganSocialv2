@@ -4,6 +4,7 @@ import { ArrowLeft, CalendarPlus, Check, Copy, Download, Film, ImagePlus, Loader
 import ThumbnailStudio from '../../components/thumbnails/ThumbnailStudio';
 import { useAuth } from '../../context/AuthContext';
 import ShortsSettings from '../../components/clips/ShortsSettings';
+import EditPlanReview from '../../components/clips/EditPlanReview';
 import SaveToLibraryButton from '../../components/clients/SaveToLibraryButton';
 import { DEFAULT_SHORTS_OPTIONS, LAYOUTS, SHORT_PLATFORMS, shortsRequest } from '../../components/clips/shorts-options';
 import { apiClient } from '../../lib/api';
@@ -24,6 +25,8 @@ const LENGTHS = [
     { id: 'long', label: '60–90s' },
 ];
 const STEPS = ['Uploading', 'Transcribing', 'Finding the best moments', 'Rendering'];
+// With "review the plan first" the project stops for approval before rendering.
+const REVIEW_STEPS = ['Uploading', 'Transcribing', 'Finding the best moments', 'Your approval', 'Rendering'];
 const SCORE_PARTS = [
     { id: 'hook', label: 'Hook' },
     { id: 'flow', label: 'Flow' },
@@ -31,11 +34,12 @@ const SCORE_PARTS = [
     { id: 'trend', label: 'Trend' },
 ];
 
-function stepIndex(stage = '') {
+function stepIndex(stage = '', review = false, approved = false) {
     if (/upload/i.test(stage)) return 0;
+    if (review && approved) return 4;
     if (/transcrib|queued/i.test(stage)) return 1;
-    if (/moment/i.test(stage)) return 2;
-    if (/render|done/i.test(stage)) return 3;
+    if (/moment|plan/i.test(stage)) return 2;
+    if (/render|done/i.test(stage)) return review ? 4 : 3;
     return 1;
 }
 
@@ -64,7 +68,7 @@ export default function ClipsPage() {
 function NewProject({ onCreated, onOpen }) {
     const [file, setFile] = useState(null);
     const [fileInfo, setFileInfo] = useState(null);
-    const [options, setOptions] = useState({ ...DEFAULT_SHORTS_OPTIONS, prompt: '' });
+    const [options, setOptions] = useState({ ...DEFAULT_SHORTS_OPTIONS, prompt: '', reviewPlan: true });
     const [upload, setUpload] = useState(null);
     const uploadAbort = useRef(null);
     const [error, setError] = useState('');
@@ -141,10 +145,10 @@ function NewProject({ onCreated, onOpen }) {
             if (fromLink) {
                 const url = /^https?:\/\//i.test(ytUrl.trim()) ? ytUrl.trim() : `https://${ytUrl.trim()}`;
                 setUpload(100);
-                ({ id } = await clipsApi.fromUrl({ ...shortsRequest(options), prompt: options.prompt, url, rightsConfirmed: ytRights }));
+                ({ id } = await clipsApi.fromUrl({ ...shortsRequest(options), prompt: options.prompt, reviewPlan: options.reviewPlan, url, rightsConfirmed: ytRights }));
             } else {
                 const sourceUploadId = await uploadVideo(file, setUpload, controller.signal);
-                ({ id } = await clipsApi.create({ ...shortsRequest(options), prompt: options.prompt, sourceUploadId, sourceName: file.name }));
+                ({ id } = await clipsApi.create({ ...shortsRequest(options), prompt: options.prompt, reviewPlan: options.reviewPlan, sourceUploadId, sourceName: file.name }));
             }
             onCreated(id);
         } catch (err) {
@@ -288,6 +292,14 @@ function NewProject({ onCreated, onOpen }) {
                         <small>Leave empty to get the strongest clips overall.</small>
                     </label>
 
+                    <label className="clips-rights">
+                        <input type="checkbox" checked={options.reviewPlan} onChange={(e) => set({ reviewPlan: e.target.checked })} disabled={busy} />
+                        <span>
+                            <strong>Review the edit plan before cutting.</strong> You see every proposed cut with its transcript and can drop, trim or retitle
+                            clips first. Nothing is rendered until you approve.
+                        </span>
+                    </label>
+
                     {!fromLink && tooShort ? <div className="clips-warning">This video is under 20 seconds. Clips work best from videos a few minutes or longer.</div> : null}
                     {error ? <div className="error-banner">{error}</div> : null}
 
@@ -330,7 +342,13 @@ function NewProject({ onCreated, onOpen }) {
                                     <span className="clips-recent__meta">
                                         <strong>{p.sourceName}</strong>
                                         <small>
-                                            {p.status === 'processing' ? `${p.stage || 'Processing'}…` : p.status === 'failed' ? 'Failed' : `${p.clipCount} clip${p.clipCount === 1 ? '' : 's'}`}
+                                            {p.status === 'processing'
+                                                ? `${p.stage || 'Processing'}…`
+                                                : p.status === 'failed'
+                                                  ? 'Failed'
+                                                  : p.status === 'awaiting_approval'
+                                                    ? `Plan ready: ${p.plannedCount} clip${p.plannedCount === 1 ? '' : 's'} to review`
+                                                    : `${p.clipCount} clip${p.clipCount === 1 ? '' : 's'}`}
                                             {', '}
                                             {new Date(p.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
                                         </small>
@@ -349,6 +367,7 @@ function NewProject({ onCreated, onOpen }) {
 function ProjectView({ id, onBack }) {
     const [project, setProject] = useState(null);
     const [error, setError] = useState('');
+    const [reload, setReload] = useState(0);
 
     // Polls while the project is processing; stops once it is completed or failed
     // (the server reports projects lost to a restart as failed).
@@ -370,7 +389,13 @@ function ProjectView({ id, onBack }) {
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [id]);
+    }, [id, reload]);
+
+    /** Sends the reviewed plan; the project then renders and this view polls again. */
+    const approve = async (decisions) => {
+        await clipsApi.approve(id, decisions);
+        setReload((n) => n + 1);
+    };
 
     const remove = async () => {
         if (!(await confirmDialog('Delete this project and its clips?', { confirmLabel: 'Delete', danger: true }))) return;
@@ -384,7 +409,9 @@ function ProjectView({ id, onBack }) {
 
     const clips = (project?.clips || []).slice().sort((a, b) => (b.score || 0) - (a.score || 0));
     const processing = project?.status === 'processing';
-    const current = stepIndex(project?.stage);
+    const review = Boolean(project?.request?.reviewPlan);
+    const steps = review ? REVIEW_STEPS : STEPS;
+    const current = stepIndex(project?.stage, review, Boolean(project?.approval));
 
     return (
         <>
@@ -419,7 +446,7 @@ function ProjectView({ id, onBack }) {
             {processing ? (
                 <section className="surface clips-progress">
                     <ol className="steps">
-                        {STEPS.map((s, i) => (
+                        {steps.map((s, i) => (
                             <li key={s} className={i < current ? 'is-done' : i === current ? 'is-current' : ''}>
                                 <span className="steps__dot">{i < current ? <Check size={12} /> : i + 1}</span>
                                 {s}
@@ -453,6 +480,8 @@ function ProjectView({ id, onBack }) {
                 </div>
             ) : null}
             {project?.note ? <p className="clips-note">{project.note}</p> : null}
+
+            {project?.status === 'awaiting_approval' && project.editPlan ? <EditPlanReview key={project.id} project={project} onApprove={approve} onDiscard={remove} /> : null}
 
             {clips.length ? (
                 <div className={`clips-grid is-${(project.request?.ratio || '9:16').replace(':', 'x')}`}>

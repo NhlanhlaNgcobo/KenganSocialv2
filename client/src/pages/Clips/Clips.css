@@ -586,3 +586,240 @@
     margin-top: 4px;
     line-height: 1.45;
 }
+
+/* Edit plan review (clips are cut only after approval) */
+.edit-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.edit-plan__intro {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.edit-plan__intro h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 4px;
+    font-size: 1.1rem;
+}
+
+.edit-plan__intro p {
+    margin: 0;
+    max-width: 520px;
+}
+
+.edit-plan__settings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 16px;
+}
+
+.edit-plan__settings .field {
+    min-width: 150px;
+}
+
+.edit-plan__toggle,
+.edit-plan__keep {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.edit-plan__toggle input,
+.edit-plan__keep input {
+    accent-color: var(--accent-primary);
+}
+
+.edit-plan__list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.edit-plan__item {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: 16px;
+}
+
+.edit-plan__item.is-dropped {
+    opacity: 0.55;
+}
+
+.edit-plan__frame {
+    position: relative;
+    align-self: start;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-md);
+    background: #000;
+    color: var(--text-tertiary);
+    overflow: hidden;
+}
+
+.edit-plan__frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.edit-plan__rank,
+.edit-plan__score {
+    position: absolute;
+    top: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.edit-plan__rank {
+    left: 6px;
+}
+
+.edit-plan__score {
+    right: 6px;
+}
+
+.edit-plan__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.edit-plan__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 14px;
+}
+
+.edit-plan__head p {
+    margin: 0;
+    font-size: 13px;
+}
+
+.edit-plan__keep {
+    font-weight: 600;
+}
+
+.edit-plan__cut {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+}
+
+.edit-plan__time {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+}
+
+.edit-plan__time .input {
+    width: 84px;
+}
+
+.edit-plan__length {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.edit-plan__bad {
+    color: var(--error, #e5484d);
+}
+
+.edit-plan__transcript {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-inset);
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.edit-plan__transcript button {
+    margin: 0 2px;
+    padding: 0 1px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.edit-plan__transcript button:hover:not(:disabled) {
+    background: var(--accent-soft);
+}
+
+.edit-plan__transcript button:disabled {
+    cursor: default;
+}
+
+.edit-plan__transcript .is-out {
+    color: var(--text-tertiary);
+}
+
+.edit-plan__mark {
+    color: var(--accent-primary);
+    font-weight: 800;
+}
+
+.edit-plan__ellipsis {
+    color: var(--text-tertiary);
+}
+
+.edit-plan__fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 10px;
+}
+
+.edit-plan__caption {
+    grid-column: 1 / -1;
+}
+
+.edit-plan__footer {
+    position: sticky;
+    bottom: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.18));
+}
+
+.edit-plan__footer > div {
+    display: flex;
+    gap: 8px;
+}
+
+@media (max-width: 640px) {
+    .edit-plan__item {
+        grid-template-columns: 1fr;
+    }
+
+    .edit-plan__frame {
+        max-width: 240px;
+    }
+}

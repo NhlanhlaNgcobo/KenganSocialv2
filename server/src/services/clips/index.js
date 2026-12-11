@@ -1,8 +1,10 @@
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { recentTrendContext } from './trend-context.js';
 import axios from 'axios';
 import { FieldValue } from 'firebase-admin/firestore';
-import { probe } from '../ffmpeg-runner.js';
+import { FFMPEG, probe, run } from '../ffmpeg-runner.js';
 import { CLIP_LENGTHS } from './find-clips.js';
 import { selectClipMoments } from './select-clips.js';
 import { capLength, PLATFORMS } from './platforms.js';
@@ -37,6 +39,8 @@ export function normalizeClipRequest(body = {}) {
         layout: LAYOUTS[body.layout] ? body.layout : 'auto',
         captionStyle: CAPTION_STYLES[body.captionStyle] ? body.captionStyle : 'bold',
         hookTitle: body.hookTitle !== false,
+        // Stop after finding the moments and show an edit plan; nothing is cut until it is approved.
+        reviewPlan: body.reviewPlan === true,
         progressBar: body.progressBar === true,
         // Brand kit (Marketing > Brand): logo on the clip, captions and bar in the brand colour.
         brand: body.brand === true,
@@ -51,16 +55,11 @@ function pythonError(error, step) {
 }
 
 /**
- * Runs the whole pipeline, reporting through hooks so the route owns persistence.
- * @param {object} request          normalizeClipRequest output
- * @param {object} ctx              { sourcePath, uid, workspaceId, plan, jobId, db, renderSources? }
- *   renderSources(clips): optional; returns Map clipId → { path, offset } of full-quality sections
- *   to render from (the analysis then runs on a small copy in `sourcePath`). Missing ones use sourcePath.
- *   chooseClips(clips): optional; which of the found moments to render (e.g. only the best few).
- * @param {object} hooks            { onStage(stage, progress, extra), onClip(clip) }
+ * Transcribes a source and finds its best moments, without rendering anything.
+ * @returns {Promise<{ found: Array, words: Array, finder: string, note: string|null, duration: number }>}
  */
-export async function createClips(request, ctx, { onStage = () => {}, onClip = () => {} } = {}) {
-    const { sourcePath, uid, workspaceId, plan, jobId, db, renderSources, chooseClips } = ctx;
+export async function analyzeSource(request, ctx, { onStage = () => {} } = {}) {
+    const { sourcePath, uid, workspaceId, plan, jobId, db } = ctx;
     const info = await probe(sourcePath);
     if (!info.hasVideo) throw new Error('This file has no video track.');
     const duration = info.duration;
@@ -141,9 +140,37 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
         return signalClips;
     });
     if (!found.length) throw new Error(note || 'No clips could be found in this video.');
-    const clips = chooseClips ? chooseClips(found) : found;
-    if (!clips.length) return { finder, note: note || 'No moment scored high enough to make a clip.', duration, skipped: found.length };
-    onStage(`Rendering clip 1 of ${clips.length}`, 40, { finder, note, planned: clips.length });
+    return { found, words, finder, note, duration };
+}
+
+/** A small still of each clip's opening frame, for reviewing the edit plan. */
+export async function planFrames(sourcePath, clips) {
+    const frames = new Map();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-frames-'));
+    try {
+        for (const clip of clips) {
+            const out = path.join(dir, `${clip.id}.jpg`);
+            try {
+                await run(FFMPEG, ['-hide_banner', '-y', '-ss', Math.max(0, clip.start + 0.4).toFixed(2), '-i', sourcePath, '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '6', out]);
+                frames.set(clip.id, `data:image/jpeg;base64,${fs.readFileSync(out).toString('base64')}`);
+            } catch {
+                /* no frame: the plan shows a placeholder */
+            }
+        }
+    } finally {
+        fs.rm(dir, { recursive: true, force: true }, () => {});
+    }
+    return frames;
+}
+
+/**
+ * Renders chosen clips. A clip's own `layout` (set when the user approved an edit plan) overrides
+ * the project's.
+ */
+export async function renderClips(request, ctx, clips, words, { onStage = () => {}, onClip = () => {} } = {}) {
+    const { sourcePath, workspaceId, jobId, db, renderSources } = ctx;
+    const analysisJob = db.collection('render_jobs').doc(jobId);
+    onStage(`Rendering clip 1 of ${clips.length}`, 40, { planned: clips.length });
 
     let brand = null;
     if (request.brand) {
@@ -174,7 +201,7 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
                 clip,
                 words,
                 ratio: request.ratio,
-                layout: request.layout,
+                layout: clip.layout || request.layout,
                 captionStyle: words.length ? request.captionStyle : 'none',
                 hookTitle: request.hookTitle,
                 progressBar: request.progressBar,
@@ -192,6 +219,24 @@ export async function createClips(request, ctx, { onStage = () => {}, onClip = (
     }
     for (const section of sections.values()) if (section?.path) fs.rm(section.path, { force: true }, () => {});
     if (!rendered.length) throw new Error('None of the clips could be rendered.');
-    await analysisJob.update({ status: 'ready', progress: 100 });
+    await analysisJob.set({ status: 'ready', progress: 100 }, { merge: true });
+    return { rendered: rendered.length };
+}
+
+/**
+ * Runs the whole pipeline (analyse, then render), reporting through hooks so the route owns persistence.
+ * @param {object} request          normalizeClipRequest output
+ * @param {object} ctx              { sourcePath, uid, workspaceId, plan, jobId, db, renderSources?, chooseClips? }
+ *   renderSources(clips): optional; returns Map clipId → { path, offset } of full-quality sections
+ *   to render from (the analysis then runs on a small copy in `sourcePath`). Missing ones use sourcePath.
+ *   chooseClips(clips): optional; which of the found moments to render (e.g. only the best few).
+ * @param {object} hooks            { onStage(stage, progress, extra), onClip(clip) }
+ */
+export async function createClips(request, ctx, hooks = {}) {
+    const { finder, note, duration, found, words } = await analyzeSource(request, ctx, hooks);
+    const clips = ctx.chooseClips ? ctx.chooseClips(found) : found;
+    if (!clips.length) return { finder, note: note || 'No moment scored high enough to make a clip.', duration, skipped: found.length };
+    (hooks.onStage || (() => {}))(`Rendering clip 1 of ${clips.length}`, 40, { finder, note, planned: clips.length });
+    await renderClips(request, ctx, clips, words, hooks);
     return { finder, note, duration };
 }

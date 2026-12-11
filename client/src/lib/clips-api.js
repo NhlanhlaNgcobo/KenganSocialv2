@@ -54,6 +54,8 @@ export const clipsApi = {
     create: (body) => apiClient('/clips', { method: 'POST', body }),
     /** YouTube link → clips: { url, rightsConfirmed, count, length, ratio, captionStyle }. */
     fromUrl: (body) => apiClient('/clips/from-url', { method: 'POST', body }),
+    /** Approves an edit plan: { clips: [{ id, keep, start, end, title, hook, caption, layout }], settings }. */
+    approve: (id, body) => apiClient(`/clips/${encodeURIComponent(id)}/approve`, { method: 'POST', body }),
     list: () => apiClient('/clips'),
     get: (id) => apiClient(`/clips/${encodeURIComponent(id)}`),
     remove: (id) => apiClient(`/clips/${encodeURIComponent(id)}`, { method: 'DELETE' }),
