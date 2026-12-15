@@ -3,13 +3,16 @@
  * Server calls plus applying the returned edit plan to the timeline.
  */
 import { apiClient } from '../../lib/api';
-import { DEFAULT_TEXT } from '../constants';
+import { CANVAS_SIZES, DEFAULT_TEXT } from '../constants';
 import { useMediaStore } from '../stores/media-store';
 import { useProjectStore } from '../stores/project-store';
 import { useTimelineStore } from '../stores/timeline-store';
 import type { AspectRatio, ColorGrade, MediaElement, TextAnimation, TextElement } from '../types';
 import { generateId } from './time';
 import { colorFromLegacy } from './grade';
+import { editorApi } from './editor-api';
+import { layoutTransform } from './overlay-layouts';
+import { sfxFile, type SfxKind } from './sfx-synth';
 
 export interface StyleProfile {
     id: string;
@@ -41,6 +44,10 @@ export interface StyleProfile {
     };
     hook: { title: boolean; coldOpen: boolean };
     callouts: { enabled: boolean; perMinute: number };
+    /** Cutaways to stock footage (share = part of the reference without the speaker on screen). */
+    broll?: { enabled: boolean; perMinute: number; clipSec: number; share?: number };
+    /** Sound effects on hooks, callouts and cuts (estimated from the reference's cutting pace). */
+    sfx?: { enabled: boolean; perMinute: number; volume: number; estimated?: boolean };
     measured?: Record<string, number | null> | null;
 }
 
@@ -66,6 +73,9 @@ export interface EditOptions {
     colorMatch: boolean;
     removeSilence: boolean;
     removeFillers: boolean;
+    removeRetakes: boolean;
+    broll: boolean;
+    sfx: boolean;
 }
 
 export const DEFAULT_EDIT_OPTIONS: EditOptions = {
@@ -80,6 +90,9 @@ export const DEFAULT_EDIT_OPTIONS: EditOptions = {
     colorMatch: true,
     removeSilence: true,
     removeFillers: true,
+    removeRetakes: true,
+    broll: true,
+    sfx: true,
 };
 
 interface PlanText {
@@ -116,6 +129,12 @@ export interface EditPlan {
     titles: PlanText[];
     grade: ColorGrade | null;
     highlight: { start: number; end: number; title: string } | null;
+    /** Stock cutaways (output seconds), each with the clip or photo found for it. */
+    broll?: { start: number; end: number; query: string; asset?: BrollAsset }[];
+    sfx?: { volume: number; cues: { at: number; kind: SfxKind; why: string }[] };
+    /** Repeated takes and false starts that were cut (source seconds). */
+    retakes?: { start: number; end: number; reason: string; text: string }[];
+    notes?: string[];
     summary: {
         cuts: number;
         removedSec: number;
@@ -126,7 +145,24 @@ export interface EditPlan {
         coldOpenSec: number;
         speakers: number;
         graded: boolean;
+        retakes?: number;
+        retakeSec?: number;
+        broll?: number;
+        sfx?: number;
     };
+}
+
+export interface BrollAsset {
+    kind: 'video' | 'image';
+    source: string;
+    id: string;
+    fileUrl: string;
+    thumb?: string | null;
+    width?: number | null;
+    height?: number | null;
+    duration?: number | null;
+    license?: string | null;
+    attribution?: string | null;
 }
 
 export interface AiEditJob {
@@ -194,11 +230,17 @@ export async function waitForJob(id: string, onUpdate: (job: AiEditJob) => void,
 /**
  * Puts the edit on the timeline: footage pieces on the main track (cuts, punch-ins, framing,
  * grade), captions on a Captions track and the hook and callouts on an "AI titles" track.
- * One undo step; everything stays editable in the manual editor.
+ * B-roll goes on an "AI B-roll" track above the footage and sound effects on an "AI sound effects"
+ * track. One undo step; everything stays editable in the manual editor.
+ * Returns notes about anything that could not be added (for example a stock clip that failed).
  */
-export function applyEditPlan(plan: EditPlan, mediaId: string) {
+export async function applyEditPlan(plan: EditPlan, mediaId: string): Promise<string[]> {
     const item = useMediaStore.getState().getItem(mediaId);
     if (!item) throw new Error('The footage is no longer in this project. Add it again.');
+    const projectKey = useProjectStore.getState().projectKey;
+    const notes: string[] = [];
+    const broll = projectKey ? await brollElements(plan, projectKey, notes) : [];
+    const sfx = projectKey ? await sfxElements(plan, projectKey, notes) : [];
     const duration = item.duration || plan.sourceDuration;
     useProjectStore.getState().setRatio(plan.ratio);
 
@@ -255,10 +297,113 @@ export function applyEditPlan(plan: EditPlan, mediaId: string) {
         animation: t.animation,
     }));
 
-    useTimelineStore.getState().applyGeneratedEdit(main, [
-        { name: 'AI titles', elements: titles },
-        { name: 'Captions', elements: captions },
-    ]);
+    useTimelineStore.getState().applyGeneratedEdit(
+        main,
+        [
+            { name: 'AI titles', elements: titles },
+            { name: 'Captions', elements: captions },
+        ],
+        [
+            { name: 'AI B-roll', type: 'media', elements: broll },
+            { name: 'AI sound effects', type: 'audio', elements: sfx },
+        ]
+    );
+    return notes;
+}
+
+const blankTransform = { scale: 1, x: 0, y: 0, rotation: 0, flipH: false, flipV: false, animation: 'none' as const, animationAmount: 0 };
+
+/** Downloads each B-roll clip or photo into the project and places it full-frame and muted at its moment. */
+async function brollElements(plan: EditPlan, projectKey: string, notes: string[]): Promise<MediaElement[]> {
+    const cues = (plan.broll || []).filter((c) => c.asset?.fileUrl);
+    if (!cues.length) return [];
+    const canvas = CANVAS_SIZES[plan.ratio] || CANVAS_SIZES['9:16'];
+    const downloaded = new Map<string, string | null>();
+    const out: MediaElement[] = [];
+    let failed = 0;
+    for (const cue of cues) {
+        const asset = cue.asset!;
+        if (!downloaded.has(asset.fileUrl)) {
+            try {
+                const blob = await editorApi.downloadAsset(asset.fileUrl);
+                const ext = asset.kind === 'video' ? 'mp4' : blob.type.includes('png') ? 'png' : 'jpg';
+                const type = blob.type && blob.type !== 'application/octet-stream' ? blob.type : asset.kind === 'video' ? 'video/mp4' : 'image/jpeg';
+                const file = new File([blob], `broll-${cue.query.replace(/[^a-z0-9]+/gi, '-').slice(0, 30)}-${asset.id}.${ext}`, { type });
+                const [added] = await useMediaStore.getState().addFiles([file], projectKey);
+                downloaded.set(asset.fileUrl, added?.id || null);
+            } catch {
+                downloaded.set(asset.fileUrl, null);
+            }
+        }
+        const id = downloaded.get(asset.fileUrl);
+        const media = id ? useMediaStore.getState().getItem(id) : undefined;
+        if (!media) {
+            failed += 1;
+            continue;
+        }
+        const want = Math.max(0.5, cue.end - cue.start);
+        const isVideo = media.type === 'video';
+        const sourceLength = isVideo ? media.duration || want : want;
+        const length = Math.min(want, sourceLength);
+        // Start a little into a stock clip: the first frames are often a slow fade-in.
+        const offset = isVideo ? Math.min(Math.max(0, sourceLength - length), sourceLength * 0.15) : 0;
+        const cover = layoutTransform('full', 'medium', { width: media.width || asset.width || undefined, height: media.height || asset.height || undefined }, canvas);
+        out.push({
+            id: generateId('clip'),
+            type: 'media',
+            mediaId: media.id,
+            name: `B-roll: ${cue.query}`,
+            duration: isVideo ? sourceLength : length,
+            startTime: cue.start,
+            trimStart: offset,
+            trimEnd: isVideo ? Math.max(0, sourceLength - offset - length) : 0,
+            muted: true,
+            volume: 0,
+            speed: 1,
+            filter: 'none',
+            transform: { ...blankTransform, scale: cover.scale, x: cover.x, y: cover.y, animation: isVideo ? 'none' : 'zoom-in', animationAmount: isVideo ? 0 : 0.08 },
+        });
+    }
+    if (failed) notes.push(`${failed} B-roll clip${failed === 1 ? '' : 's'} could not be downloaded and ${failed === 1 ? 'was' : 'were'} left out.`);
+    return out;
+}
+
+/** Generates each kind of sound effect once and places it at its cues. */
+async function sfxElements(plan: EditPlan, projectKey: string, notes: string[]): Promise<MediaElement[]> {
+    const cues = plan.sfx?.cues || [];
+    if (!cues.length) return [];
+    const ids = new Map<SfxKind, string | null>();
+    for (const kind of new Set(cues.map((c) => c.kind))) {
+        try {
+            const [added] = await useMediaStore.getState().addFiles([sfxFile(kind)], projectKey);
+            ids.set(kind, added?.id || null);
+        } catch {
+            ids.set(kind, null);
+        }
+    }
+    const volume = Math.max(0.05, Math.min(1, plan.sfx?.volume ?? 0.5));
+    const out: MediaElement[] = [];
+    for (const cue of cues) {
+        const id = ids.get(cue.kind);
+        const media = id ? useMediaStore.getState().getItem(id) : undefined;
+        if (!media) continue;
+        out.push({
+            id: generateId('sfx'),
+            type: 'media',
+            mediaId: media.id,
+            name: `SFX: ${cue.kind}`,
+            duration: media.duration || 0.5,
+            startTime: Math.max(0, cue.at),
+            trimStart: 0,
+            trimEnd: 0,
+            muted: false,
+            volume,
+            speed: 1,
+            filter: 'none',
+        });
+    }
+    if (out.length < cues.length) notes.push('Some sound effects could not be added.');
+    return out;
 }
 
 export const formatDuration = (s: number) => {

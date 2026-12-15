@@ -73,6 +73,18 @@ export function StyleFacts({ style }: { style: StyleProfile }) {
                 <span>Hook</span>
                 <strong>{[style.hook.title && 'title', style.hook.coldOpen && 'cold open', style.callouts.enabled && 'keyword callouts'].filter(Boolean).join(' · ') || 'none'}</strong>
             </div>
+            {style.broll ? (
+                <div>
+                    <span>B-roll</span>
+                    <strong>{style.broll.enabled ? `cutaways ~${style.broll.perMinute}×/min · ${style.broll.clipSec}s each` : 'none'}</strong>
+                </div>
+            ) : null}
+            {style.sfx ? (
+                <div>
+                    <span>Sound effects</span>
+                    <strong>{style.sfx.enabled ? `~${style.sfx.perMinute}×/min${style.sfx.estimated ? ' (estimated)' : ''}` : 'none'}</strong>
+                </div>
+            ) : null}
         </div>
     );
 }

@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import axios from 'axios';
 import { withWorkspace } from '../middleware/withWorkspace';
+import { searchBrollVideos, searchStockImages } from '../services/stock-search.js';
 
 /**
  * Stock media for the editor.
@@ -74,23 +75,7 @@ router.get('/music', async (req: Request, res: Response) => {
 router.get('/images', async (req: Request, res: Response) => {
     const q = String(req.query.q || '').trim().slice(0, 100) || 'city';
     try {
-        const assets = await cached(`images:${q}`, async () => {
-            const { data } = await axios.get(`${OPENVERSE}/images/`, {
-                params: { q, page_size: 20, license_type: 'commercial', mature: false },
-                timeout: 15000,
-            });
-            return (data.results || []).map((r: any) => ({
-                id: r.id,
-                title: r.title || 'Untitled image',
-                thumb: r.thumbnail,
-                width: r.width,
-                height: r.height,
-                license: `${String(r.license || '').toUpperCase()} ${r.license_version || ''}`.trim(),
-                attribution: r.attribution || '',
-                fileUrl: `/api/assets/file/openverse-image/${r.id}`,
-                source: 'openverse',
-            }));
-        });
+        const assets = await searchStockImages(q);
         res.json({ success: true, assets });
     } catch (error: any) {
         providerError(res, 'Openverse image search', error);
@@ -118,23 +103,7 @@ router.get('/broll', async (req: Request, res: Response) => {
     }
 
     try {
-        const assets = await cached(`broll:${orientation}:${q}`, async () => {
-            const { data } = await axios.get('https://api.pexels.com/videos/search', {
-                params: { query: q, per_page: 15, orientation },
-                headers: { Authorization: PEXELS_API_KEY },
-                timeout: 15000,
-            });
-            return (data.videos || []).map((video: any) => ({
-                id: String(video.id),
-                title: video.user?.name ? `Video by ${video.user.name}` : 'Pexels video',
-                thumb: video.image,
-                duration: video.duration,
-                license: 'Pexels License',
-                attribution: `Video by ${video.user?.name || 'unknown'} on Pexels`,
-                fileUrl: `/api/assets/file/pexels-video/${video.id}`,
-                source: 'pexels',
-            }));
-        });
+        const assets = await searchBrollVideos(q, orientation);
         res.json({ success: true, assets });
     } catch (error: any) {
         providerError(res, 'Pexels video search', error);

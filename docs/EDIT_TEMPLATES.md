@@ -58,3 +58,7 @@ Pick the template, choose the footage, then **Edit**. The edit job uses the temp
 - the reference limit
 - styles saved before templates
 - reference files deleted only inside the import folder
+
+## B-roll and sound effects
+
+Templates also learn how often a reference cuts away to B-roll and (estimated) how often it uses sound effects. See [AI_EDIT_ENHANCEMENTS.md](AI_EDIT_ENHANCEMENTS.md).

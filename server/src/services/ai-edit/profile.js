@@ -26,6 +26,8 @@ export const PRESETS = [
         captions: { enabled: true, y: 0.86, wordsPerCaption: 6, uppercase: false, font: 'Poppins', size: 0.045, color: '#ffffff', highlight: '#facc15', background: true, outline: false, animation: 'fade' },
         hook: { title: true, coldOpen: true },
         callouts: { enabled: true, perMinute: 0.6 },
+        broll: { enabled: true, perMinute: 1.5, clipSec: 3.5 },
+        sfx: { enabled: true, perMinute: 2, volume: 0.4 },
     },
     {
         id: 'preset-viral-talking',
@@ -39,6 +41,8 @@ export const PRESETS = [
         captions: { enabled: true, y: 0.64, wordsPerCaption: 2, uppercase: true, font: 'Anton', size: 0.05, color: '#ffffff', highlight: '#facc15', background: false, outline: true, animation: 'pop' },
         hook: { title: true, coldOpen: false },
         callouts: { enabled: true, perMinute: 4 },
+        broll: { enabled: true, perMinute: 4, clipSec: 2.5 },
+        sfx: { enabled: true, perMinute: 10, volume: 0.55 },
     },
     {
         id: 'preset-clean-vlog',
@@ -52,6 +56,8 @@ export const PRESETS = [
         captions: { enabled: true, y: 0.78, wordsPerCaption: 4, uppercase: false, font: 'Poppins', size: 0.038, color: '#ffffff', highlight: null, background: false, outline: true, animation: 'fade' },
         hook: { title: true, coldOpen: false },
         callouts: { enabled: false, perMinute: 0 },
+        broll: { enabled: true, perMinute: 2, clipSec: 3 },
+        sfx: { enabled: false, perMinute: 0, volume: 0.4 },
     },
     {
         id: 'preset-cinematic',
@@ -65,6 +71,8 @@ export const PRESETS = [
         captions: { enabled: false, y: 0.88, wordsPerCaption: 5, uppercase: false, font: 'Inter', size: 0.034, color: '#ffffff', highlight: null, background: false, outline: false, animation: 'fade' },
         hook: { title: false, coldOpen: false },
         callouts: { enabled: false, perMinute: 0 },
+        broll: { enabled: false, perMinute: 0, clipSec: 4 },
+        sfx: { enabled: false, perMinute: 0, volume: 0.35 },
     },
 ];
 
@@ -149,9 +157,20 @@ export function profileFromMetrics(m, words = []) {
         animation: (cap.changesPerSecond || 0) >= 1.2 ? 'pop' : 'fade',
     };
 
+    // B-roll: in a video led by a person on camera, the shots without a face are mostly cutaways.
+    const faceShare = Number.isFinite(faces.share) ? faces.share : null;
+    const brollShare = faceShare != null && faceShare >= 0.3 ? clamp(1 - faceShare, 0, 0.7) : 0;
+    const brollClip = round(clamp((pacing.medianShotSec || avgShot) * 1.5, 2, 5), 1);
+    const broll = { enabled: brollShare >= 0.12, perMinute: brollShare >= 0.12 ? round(clamp((brollShare * 60) / brollClip, 0.5, 12), 1) : 0, clipSec: brollClip, share: round(brollShare) };
+    // Sound effects can't be told apart from the soundtrack yet: estimated from the cutting pace.
+    const cpm = pacing.cutsPerMinute || 0;
+    const sfx = { enabled: cpm >= 6, perMinute: cpm >= 15 ? round(clamp(cpm * 0.4, 0, 12), 1) : cpm >= 6 ? round(cpm * 0.25, 1) : 0, volume: 0.45, estimated: true };
+
     return {
         format: { ratio },
         pacing: { label, maxPauseSec, avgShotSec: avgShot, cutsPerMinute: pacing.cutsPerMinute || 0 },
+        broll,
+        sfx,
         zooms,
         color: { look: lookOf(m.color), stats: m.color || null },
         captions,
@@ -180,7 +199,9 @@ export function describe(profile) {
         p.captions.enabled
             ? `${p.captions.uppercase ? 'uppercase ' : ''}${p.captions.wordsPerCaption}-word captions ${p.captions.y < 0.4 ? 'near the top' : p.captions.y < 0.75 ? 'mid-screen' : 'near the bottom'}${p.captions.highlight ? ' with a coloured active word' : ''}`
             : 'no burned-in captions',
-    ];
+        p.broll?.enabled ? `B-roll cutaways about ${p.broll.perMinute} times a minute` : null,
+        p.sfx?.enabled ? `sound effects about ${p.sfx.perMinute} times a minute` : null,
+    ].filter(Boolean);
     return `${parts.join(', ')}.`.replace(/^./, (c) => c.toUpperCase());
 }
 
@@ -259,10 +280,33 @@ export function sanitizeProfile(raw = {}) {
         },
         hook: { title: raw.hook?.title !== false, coldOpen: !!raw.hook?.coldOpen },
         callouts: { enabled: !!raw.callouts?.enabled, perMinute: clamp(Number(raw.callouts?.perMinute) || 0, 0, 10) },
+        broll: sanitizeBroll(raw.broll, raw.pacing?.label),
+        sfx: sanitizeSfx(raw.sfx, raw.pacing?.label),
         speech: { wordsPerSecond: Number(raw.speech?.wordsPerSecond) || null },
         measured: raw.measured && typeof raw.measured === 'object' ? raw.measured : null,
         source: raw.source && typeof raw.source === 'object' ? { type: String(raw.source.type || 'upload').slice(0, 20), url: raw.source.url ? String(raw.source.url).slice(0, 500) : null, title: raw.source.title ? String(raw.source.title).slice(0, 150) : null } : { type: 'upload' },
     };
+}
+
+/** Styles saved before B-roll and sound effects existed get them from their pacing. */
+const BY_PACE = {
+    fast: { broll: { enabled: true, perMinute: 4, clipSec: 2.5 }, sfx: { enabled: true, perMinute: 8, volume: 0.5 } },
+    medium: { broll: { enabled: true, perMinute: 2, clipSec: 3 }, sfx: { enabled: true, perMinute: 3, volume: 0.45 } },
+    slow: { broll: { enabled: false, perMinute: 0, clipSec: 4 }, sfx: { enabled: false, perMinute: 0, volume: 0.4 } },
+};
+
+function sanitizeBroll(b, pace) {
+    if (!b || typeof b !== 'object') return { ...(BY_PACE[pace] || BY_PACE.medium).broll };
+    const out = { enabled: !!b.enabled, perMinute: clamp(Number(b.perMinute) || 0, 0, 12), clipSec: clamp(Number(b.clipSec) || 3, 1.5, 6) };
+    if (Number.isFinite(Number(b.share))) out.share = clamp(Number(b.share), 0, 1);
+    return out;
+}
+
+function sanitizeSfx(x, pace) {
+    if (!x || typeof x !== 'object') return { ...(BY_PACE[pace] || BY_PACE.medium).sfx };
+    const out = { enabled: !!x.enabled, perMinute: clamp(Number(x.perMinute) || 0, 0, 15), volume: clamp(Number.isFinite(Number(x.volume)) ? Number(x.volume) : 0.45, 0.05, 1) };
+    if (x.estimated) out.estimated = true;
+    return out;
 }
 
 export function sanitizeGrade(g = {}) {

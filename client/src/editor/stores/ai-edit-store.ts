@@ -42,7 +42,7 @@ interface AiEditState {
     updateStyle: (id: string, patch: Partial<StyleProfile>) => Promise<void>;
     runEdit: () => Promise<void>;
     cancelEdit: () => void;
-    apply: () => void;
+    apply: () => Promise<string[]>;
     reset: () => void;
 }
 
@@ -190,10 +190,10 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
         set({ edit: IDLE });
     },
 
-    apply: () => {
+    apply: async () => {
         const { plan, planMediaId } = get();
-        if (!plan || !planMediaId) return;
-        applyEditPlan(plan, planMediaId);
+        if (!plan || !planMediaId) return [];
+        return applyEditPlan(plan, planMediaId);
     },
 
     reset: () => set({ plan: null, planMediaId: null, edit: IDLE }),

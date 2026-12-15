@@ -6,6 +6,7 @@ import { normalizeWords } from '../clips/transcript.js';
 import { cloudTranscribe, useCloudTranscription } from '../clips/cloud-transcribe.js';
 import { probe } from '../ffmpeg-runner.js';
 import { planEdit } from './planner.js';
+import { resolveBroll } from './broll-assets.js';
 import { enrichProfile, profileFromMetrics, sanitizeProfile } from './profile.js';
 import { cleanName, newTemplate, referenceFrom, withReference } from './templates.js';
 import { aiFeature } from '../../config/ai-features.ts';
@@ -173,6 +174,13 @@ export async function runEditJob(ref, ctx) {
 
             await stage(ref, 'Editing: cuts, zooms, captions and titles', 75);
             const editPlan = await planEdit({ words, footage, profile, options, trendContext: await recentTrendContext(workspaceId) });
+            if (editPlan.broll?.length) {
+                await stage(ref, 'Finding B-roll footage', 90);
+                const found = await resolveBroll(editPlan.broll, { ratio: editPlan.ratio });
+                editPlan.broll = found.cues;
+                editPlan.summary.broll = found.cues.length;
+                if (found.note) editPlan.notes = [...(editPlan.notes || []), found.note];
+            }
             await ref.update({ status: 'completed', stage: 'Done', progress: 100, plan: editPlan, updatedAt: now() });
         } catch (error) {
             console.error(`[AI Edit] Edit job ${ref.id} failed:`, error.message);

@@ -233,6 +233,9 @@ function normalizeOptions(raw: any = {}) {
         colorMatch: raw.colorMatch !== false,
         removeSilence: raw.removeSilence !== false,
         removeFillers: raw.removeFillers !== false,
+        removeRetakes: raw.removeRetakes !== false,
+        broll: raw.broll !== false,
+        sfx: raw.sfx !== false,
     };
 }
 

@@ -12,11 +12,14 @@ import './ai-edit.css';
 const TOGGLES: { key: keyof EditOptions; label: string; hint: string }[] = [
     { key: 'removeSilence', label: 'Cut pauses', hint: 'Jump cuts at the style’s pace' },
     { key: 'removeFillers', label: 'Remove filler words', hint: 'um, uh, erm' },
+    { key: 'removeRetakes', label: 'Remove retakes', hint: 'Keeps the last take of repeated lines and false starts' },
     { key: 'captions', label: 'Captions', hint: 'In the style’s font, colours and position' },
     { key: 'hook', label: 'Hook', hint: 'Opening title, and a cold open for long videos' },
     { key: 'zooms', label: 'Zooms', hint: 'Punch-ins on whoever is speaking' },
     { key: 'callouts', label: 'Keyword callouts', hint: 'Pop-up text on key moments' },
     { key: 'colorMatch', label: 'Colour match', hint: 'Grade towards the reference' },
+    { key: 'broll', label: 'B-roll', hint: 'Stock cutaways when you mention something visual' },
+    { key: 'sfx', label: 'Sound effects', hint: 'Whooshes, pops and hits on cuts, titles and B-roll' },
 ];
 
 function Toggle({ on, onChange, label, hint }: { on: boolean; onChange: (v: boolean) => void; label: string; hint: string }) {
@@ -107,6 +110,7 @@ export function AiEditStudio() {
     const setExportOpen = useUiStore((s) => s.setExportOpen);
     const fileInput = useRef<HTMLInputElement>(null);
     const [renaming, setRenaming] = useState<string | null>(null);
+    const [applying, setApplying] = useState(false);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -130,14 +134,18 @@ export function AiEditStudio() {
         if (item) setFootage(item.id);
     };
 
-    const openInEditor = (thenExport = false) => {
+    const openInEditor = async (thenExport = false) => {
+        if (applying) return;
+        setApplying(true);
         try {
-            apply();
+            const notes = await apply();
             close();
-            notify('AI edit applied. Everything is on the timeline to fine-tune (undo with Ctrl+Z).', 'success');
+            notify(['AI edit applied. Everything is on the timeline to fine-tune (undo with Ctrl+Z).', ...notes].join(' '), notes.length ? 'info' : 'success');
             if (thenExport) setExportOpen(true);
         } catch (e) {
             notify((e as Error).message, 'error');
+        } finally {
+            setApplying(false);
         }
     };
 
@@ -302,20 +310,26 @@ export function AiEditStudio() {
                                     {plan.summary.coldOpenSec ? <li>{plan.summary.coldOpenSec.toFixed(0)}s cold open</li> : null}
                                     {plan.summary.callouts ? <li>{plan.summary.callouts} keyword callouts</li> : null}
                                     {plan.summary.graded ? <li>Colour matched to the style</li> : null}
+                                    {plan.summary.retakes ? <li>{plan.summary.retakes} retake{plan.summary.retakes === 1 ? '' : 's'} and false start{plan.summary.retakes === 1 ? '' : 's'} removed ({formatDuration(plan.summary.retakeSec || 0)})</li> : null}
+                                    {plan.broll?.length ? <li>{plan.broll.length} B-roll cutaway{plan.broll.length === 1 ? '' : 's'}: {[...new Set(plan.broll.map((b) => b.query))].slice(0, 4).join(', ')}</li> : null}
+                                    {plan.sfx?.cues.length ? <li>{plan.sfx.cues.length} sound effects</li> : null}
+                                    {plan.notes?.map((n) => (
+                                        <li key={n} className="aie-result__note">{n}</li>
+                                    ))}
                                     {plan.highlight ? <li>Best moment: “{plan.highlight.title}”</li> : null}
                                 </ul>
                                 <div className="aie-result__actions">
-                                    <button className="ke-btn ke-btn--primary" onClick={() => openInEditor(false)}>
-                                        <PencilLine size={14} /> Open in editor
+                                    <button className="ke-btn ke-btn--primary" onClick={() => openInEditor(false)} disabled={applying}>
+                                        <PencilLine size={14} /> {applying ? 'Adding B-roll and sounds…' : 'Open in editor'}
                                     </button>
-                                    <button className="ke-btn" onClick={() => openInEditor(true)}>
+                                    <button className="ke-btn" onClick={() => openInEditor(true)} disabled={applying}>
                                         <Download size={14} /> Apply and export
                                     </button>
                                     <button className="ke-btn ke-btn--ghost" onClick={reset}>
                                         Start over
                                     </button>
                                 </div>
-                                <p className="ke-note">Applying replaces the main track and caption tracks; your other tracks stay. Undo with Ctrl+Z.</p>
+                                <p className="ke-note">Applying replaces the main track, caption tracks and the AI B-roll and sound-effect tracks; your other tracks stay. Undo with Ctrl+Z.</p>
                             </div>
                         ) : (
                             <button

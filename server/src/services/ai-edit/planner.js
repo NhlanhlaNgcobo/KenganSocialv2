@@ -3,6 +3,7 @@ import { generateJson } from '../gemini-json.js';
 import { findClips } from '../clips/find-clips.js';
 import { buildSentences, transcriptForPrompt } from '../clips/transcript.js';
 import { sanitizeGrade } from './profile.js';
+import { brollCues, findRetakes, sfxCues, subtractRanges } from './enhance.js';
 
 /**
  * AI Edit planner: raw footage + editing-style profile → edit decisions for the editor timeline.
@@ -14,6 +15,8 @@ import { sanitizeGrade } from './profile.js';
  *     (face track with mouth activity), and reframe wide footage for vertical output.
  *  5. Captions follow the style (words per caption, case, colours, position, animation).
  *  6. The grade moves the footage's colour statistics towards the reference's.
+ *  7. Retakes and false starts are removed (last take kept), stock B-roll cutaways and sound
+ *     effects are placed at the style's density (enhance.js).
  *
  * All times in the plan are seconds. Piece positions (x, y) are canvas pixels from centre, scale is
  * relative to the clip fitted to the canvas, matching the editor's ClipTransform.
@@ -68,15 +71,16 @@ function intersect(segments, window) {
 // 3. Editorial AI pass
 // ---------------------------------------------------------------------------
 
-async function editorial({ sentences, duration, wantHook, wantColdOpen, calloutCount, style }) {
-    if (!sentences.length || (!wantHook && !wantColdOpen && !calloutCount)) return {};
+async function editorial({ sentences, duration, wantHook, wantColdOpen, calloutCount, brollCount = 0, style }) {
+    if (!sentences.length || (!wantHook && !wantColdOpen && !calloutCount && !brollCount)) return {};
     const prompt = `You are the editor of a ${style}. Below is the timestamped transcript of the raw footage ("[start-end] sentence", seconds; ${Math.round(duration)}s long).
 
 Return ONLY JSON:
 {
   "hookTitle": ${wantHook ? '"on-screen title for the first 3 seconds: max 7 words, specific to this video, makes a stranger keep watching (a bold claim or question from the content, never clickbait that the video does not pay off)"' : 'null'},
   "coldOpen": ${wantColdOpen ? '{"start": seconds, "end": seconds} — the single most gripping 6–14 second quote to show before the intro (start on the first word of a sentence, end when the thought lands), or null' : 'null'},
-  "callouts": ${calloutCount ? `[ up to ${calloutCount} items: {"time": seconds when the phrase is spoken, "text": "1–4 word on-screen callout (a number, key term or punchline from that moment)"} ]` : '[]'}
+  "callouts": ${calloutCount ? `[ up to ${calloutCount} items: {"time": seconds when the phrase is spoken, "text": "1–4 word on-screen callout (a number, key term or punchline from that moment)"} ]` : '[]'},
+  "broll": ${brollCount ? `[ up to ${brollCount} items: {"time": seconds when a concrete, visual thing is mentioned, "query": "2–4 word stock-footage search for something a camera can film (e.g. 'city traffic night', 'laptop typing'), never abstract ideas, people's names or brands"} ]` : '[]'}
 }
 
 TRANSCRIPT:
@@ -292,11 +296,16 @@ export async function planEdit({ words, footage, profile, options, trendContext 
     const canvas = CANVAS[ratio] || CANVAS['9:16'];
     const src = { width: footage.width || canvas.width, height: footage.height || canvas.height };
     const hasSpeech = words.length >= 12;
+    const broll = profile.broll || { enabled: false, perMinute: 0, clipSec: 3 };
+    const sfx = profile.sfx || { enabled: false, perMinute: 0, volume: 0.5 };
 
     // 1–2. Cuts and highlight window.
     let segments = hasSpeech
         ? speechSegments(words, duration, { maxPause: profile.pacing.maxPauseSec, removeFillers: options.removeFillers, removeSilence: options.removeSilence })
         : [{ start: 0, end: duration }];
+    // Rough cut: abandoned and repeated takes go; the last attempt stays.
+    const retakes = hasSpeech && options.removeRetakes !== false ? findRetakes(buildSentences(words)) : [];
+    if (retakes.length) segments = subtractRanges(segments, retakes);
     let highlight = null;
     if (options.mode === 'highlights' && hasSpeech && duration > options.targetSeconds * 1.3) {
         // Pause cuts shorten the moment, so ask for a slightly longer window than the target.
@@ -317,7 +326,9 @@ export async function planEdit({ words, footage, profile, options, trendContext 
     const calloutCount = options.callouts && profile.callouts.enabled !== false ? Math.min(12, Math.max(1, Math.round((outputGuess / 60) * (profile.callouts.perMinute || 1)))) : 0;
     const wantColdOpen = options.hook && profile.hook.coldOpen && options.mode === 'full' && duration > 90;
     const styleName = `${ratio === '16:9' ? 'long-form YouTube video' : 'short-form vertical video'} in this style: ${profile.summary || profile.name}`;
-    let edit = hasSpeech ? await editorial({ sentences, duration, wantHook: options.hook, wantColdOpen, calloutCount, style: styleName }) : {};
+    const wantBroll = options.broll !== false && broll.enabled && broll.perMinute > 0;
+    const brollCount = wantBroll ? Math.min(20, Math.max(1, Math.round((outputGuess / 60) * broll.perMinute * 1.5))) : 0;
+    let edit = hasSpeech ? await editorial({ sentences, duration, wantHook: options.hook, wantColdOpen, calloutCount, brollCount, style: styleName }) : {};
     if (!edit.hookTitle && !edit.callouts?.length) edit = { ...editorialFallback(sentences, options.hook, calloutCount), ...edit };
     // The editorial title is written as a hook; the clip finder's "hook" is the opening line spoken.
     const hookTitle = options.hook ? String(edit.hookTitle || highlight?.title || '').replace(/\s+/g, ' ').trim().slice(0, 70) : '';
@@ -351,6 +362,20 @@ export async function planEdit({ words, footage, profile, options, trendContext 
         .sort((a, b) => a.at - b.at)
         .filter((c, i, list) => i === 0 || c.at - list[i - 1].at > 4)
         .slice(0, calloutCount);
+
+    // B-roll cutaways (stock clips are found for each query when the job runs).
+    const hookEnd = hookTitle ? 3.2 : 0;
+    const brollPlan = wantBroll
+        ? brollCues({
+              sentences,
+              toOut,
+              outDuration,
+              perMinute: broll.perMinute,
+              clipSec: broll.clipSec || 3,
+              suggested: Array.isArray(edit.broll) ? edit.broll : [],
+              avoid: [{ start: 0, end: hookEnd }, ...callouts.map((c) => ({ start: c.at - 0.3, end: c.at + 1.9 }))],
+          })
+        : [];
 
     // 4. Punch-ins: split pieces on the beat (at word gaps) and alternate zoom levels.
     const beat = profile.zooms.punchIns && options.zooms && profile.zooms.perMinute > 0 ? clamp(60 / profile.zooms.perMinute, 2.5, 60) : null;
@@ -407,6 +432,13 @@ export async function planEdit({ words, footage, profile, options, trendContext 
             speakers: subject?.speakers || 0,
         };
     });
+
+    // Sound effects: a hit under the hook, pops on callouts, whooshes into B-roll and punch-ins.
+    const punchInStarts = finalPieces.filter((p, i) => /punch-in/.test(p.label) && !/punch-in/.test(finalPieces[i - 1]?.label || '')).map((p) => p.outStart);
+    const sfxPlan =
+        options.sfx !== false && sfx.enabled && sfx.perMinute > 0
+            ? sfxCues({ outDuration, hook: !!hookTitle, callouts: callouts.map((c) => c.at), broll: brollPlan, punchIns: punchInStarts, perMinute: sfx.perMinute })
+            : [];
 
     // 5. Captions on the output timeline.
     const capStyle = captionStyle(profile.captions, canvas);
@@ -493,6 +525,9 @@ export async function planEdit({ words, footage, profile, options, trendContext 
         titles,
         grade,
         highlight,
+        broll: brollPlan,
+        sfx: { volume: clamp(sfx.volume ?? 0.5, 0.05, 1), cues: sfxPlan },
+        retakes,
         summary: {
             cuts: Math.max(0, segments.length - 1),
             removedSec: r2(Math.max(0, removed)),
@@ -504,6 +539,10 @@ export async function planEdit({ words, footage, profile, options, trendContext 
             // Faces present across the footage; a per-piece maximum overcounts people who move.
             speakers: subjectIn(footage.faceTrack, 0, duration)?.speakers || Math.max(0, ...finalPieces.map((p) => p.speakers)),
             graded: !!grade,
+            retakes: retakes.length,
+            retakeSec: r2(retakes.reduce((sum, r) => sum + (r.end - r.start), 0)),
+            broll: brollPlan.length,
+            sfx: sfxPlan.length,
         },
     };
 }

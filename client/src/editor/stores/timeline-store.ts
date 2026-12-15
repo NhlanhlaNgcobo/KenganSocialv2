@@ -187,7 +187,15 @@ interface TimelineState {
      * Applies a generated edit (AI Edit) as one undo step: replaces the main track, and replaces
      * earlier caption and AI title tracks with the given text tracks. Other tracks are kept.
      */
-    applyGeneratedEdit: (main: MediaElement[], textTracks: { name: string; elements: TextElement[] }[]) => void;
+    /**
+     * Writes a generated edit in one undo step: `main` replaces the main track; text tracks and
+     * extra media/audio tracks (AI B-roll, AI sound effects) replace earlier tracks of the same name.
+     */
+    applyGeneratedEdit: (
+        main: MediaElement[],
+        textTracks: { name: string; elements: TextElement[] }[],
+        extraTracks?: { name: string; type: 'media' | 'audio'; elements: MediaElement[] }[]
+    ) => void;
     /** Moves video and image clips from overlay tracks onto the main track (in time order). Returns how many moved. */
     moveOverlaysToMain: () => number;
     removeElementsForMedia: (mediaId: string) => void;
@@ -716,15 +724,18 @@ export const useTimelineStore = create<TimelineState>((set, get) => {
             set({ selected: [] });
         },
 
-        applyGeneratedEdit: (main, textTracks) => {
+        applyGeneratedEdit: (main, textTracks, extraTracks = []) => {
             get().pushHistory();
             const names = new Set(textTracks.map((t) => t.name));
+            const extraNames = new Set(extraTracks.map((t) => `${t.type}:${t.name}`));
             const isCaptionTrack = (t: TimelineTrack) => t.type === 'text' && t.elements.length > 0 && t.elements.every((e) => e.type === 'text' && e.isCaption);
             const kept = get()
                 .tracks.filter((t) => !(t.type === 'text' && (names.has(t.name) || isCaptionTrack(t))))
+                .filter((t) => t.isMain || !extraNames.has(`${t.type}:${t.name}`))
                 .map((t) => (t.isMain ? { ...t, elements: main } : t));
-            const added = textTracks.filter((t) => t.elements.length).map((t) => ({ ...createTrack('text'), name: t.name, elements: t.elements }));
-            writeTracks([...added, ...kept]);
+            const added = textTracks.filter((t) => t.elements.length).map((t) => ({ ...createTrack('text'), name: t.name, elements: t.elements as TimelineElement[] }));
+            const extras = extraTracks.filter((t) => t.elements.length).map((t) => ({ ...createTrack(t.type), name: t.name, elements: t.elements as TimelineElement[] }));
+            writeTracks([...added, ...extras, ...kept]);
             set({ selected: [] });
         },
 

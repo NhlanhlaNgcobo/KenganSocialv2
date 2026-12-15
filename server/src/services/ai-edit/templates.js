@@ -13,7 +13,7 @@ import { describe, sanitizeProfile } from './profile.js';
 
 export const MAX_REFERENCES = 10;
 export const MAX_TEMPLATES = 50;
-const PROFILE_KEYS = ['format', 'pacing', 'zooms', 'color', 'captions', 'hook', 'callouts'];
+const PROFILE_KEYS = ['format', 'pacing', 'zooms', 'color', 'captions', 'hook', 'callouts', 'broll', 'sfx'];
 
 const median = (values) => {
     const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
@@ -101,6 +101,8 @@ export function mergeReferences(references) {
         },
         hook: { title: vote(['hook', 'title']), coldOpen: vote(['hook', 'coldOpen']) },
         callouts: { enabled: vote(['callouts', 'enabled']), perMinute: num(['callouts', 'perMinute'], 1) },
+        broll: { enabled: vote(['broll', 'enabled']), perMinute: num(['broll', 'perMinute'], 1), clipSec: num(['broll', 'clipSec'], 1), share: num(['broll', 'share'], 2) },
+        sfx: { enabled: vote(['sfx', 'enabled']), perMinute: num(['sfx', 'perMinute'], 1), volume: num(['sfx', 'volume'], 2), estimated: vote(['sfx', 'estimated']) },
         speech: { wordsPerSecond: num(['speech', 'wordsPerSecond'], 2) ?? null },
         measured: { references: profiles.length, avgShotSec: num(['pacing', 'avgShotSec'], 2), cutsPerMinute: num(['pacing', 'cutsPerMinute'], 1) },
     };
