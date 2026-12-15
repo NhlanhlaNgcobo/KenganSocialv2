@@ -3,7 +3,7 @@ import { generateJson } from '../gemini-json.js';
 import { findClips } from '../clips/find-clips.js';
 import { buildSentences, transcriptForPrompt } from '../clips/transcript.js';
 import { sanitizeGrade } from './profile.js';
-import { brollCues, findRetakes, sfxCues, subtractRanges } from './enhance.js';
+import { brollCues, findRetakes, planTransitions, sfxCues, subtractRanges } from './enhance.js';
 
 /**
  * AI Edit planner: raw footage + editing-style profile → edit decisions for the editor timeline.
@@ -114,8 +114,19 @@ function editorialFallback(sentences, wantHook, calloutCount) {
  * (where the re-framing step found the focus), else the biggest.
  */
 function subjectIn(track, start, end, hintCx = null) {
+    const present = presentFaces(track, start, end);
+    if (!present.length) return null;
+    present.sort((a, b) => b.meanAct - a.meanAct);
+    const talking = present.length > 1 && present[0].meanAct > present[1].meanAct * 1.35 ? present[0] : null;
+    const hinted = hintCx == null ? null : [...present].sort((a, b) => Math.abs(a.cx - hintCx) - Math.abs(b.cx - hintCx))[0];
+    const subject = talking || hinted || present.sort((a, b) => b.area - a.area)[0];
+    return { cx: subject.cx, cy: subject.cy, h: subject.h, speakers: present.length };
+}
+
+/** Faces on screen for at least 30% of a source range (clustered by position), each with its median place and size. */
+export function presentFaces(track, start, end) {
     const samples = (track?.samples || []).filter((s) => s.t >= start && s.t <= end && s.faces.length);
-    if (!samples.length) return null;
+    if (!samples.length) return [];
     const clusters = [];
     for (const s of samples) {
         for (const f of s.faces) {
@@ -140,13 +151,40 @@ function subjectIn(track, start, end, hintCx = null) {
         c.presence = c.n / samples.length;
         c.meanAct = c.act / c.n;
     }
-    const present = clusters.filter((c) => c.presence >= 0.3);
-    if (!present.length) return null;
-    present.sort((a, b) => b.meanAct - a.meanAct);
-    const talking = present.length > 1 && present[0].meanAct > present[1].meanAct * 1.35 ? present[0] : null;
-    const hinted = hintCx == null ? null : [...present].sort((a, b) => Math.abs(a.cx - hintCx) - Math.abs(b.cx - hintCx))[0];
-    const subject = talking || hinted || present.sort((a, b) => b.area - a.area)[0];
-    return { cx: subject.cx, cy: subject.cy, h: subject.h, speakers: present.length };
+    return clusters.filter((c) => c.presence >= 0.3);
+}
+
+/**
+ * Transform that fills a full-width band of the canvas (`box`: top and height in canvas pixels)
+ * with `face` in it: the face about a third of the band high, eyes a little above its middle.
+ * The band never shows past the picture's edge.
+ */
+export function frameInBox(face, zoom, src, canvas, box) {
+    const fit = Math.min(canvas.width / src.width, canvas.height / src.height);
+    const fittedW = src.width * fit;
+    const fittedH = src.height * fit;
+    const cover = Math.max(canvas.width / fittedW, box.height / fittedH);
+    const faceScale = face?.h ? (0.34 * box.height) / (face.h * fittedH) : cover;
+    const scale = Math.max(cover, Math.min(faceScale, cover * 2.2)) * zoom;
+    const dispW = fittedW * scale;
+    const dispH = fittedH * scale;
+    const maxX = Math.max(0, (dispW - canvas.width) / 2);
+    const x = face ? clamp(-(face.cx - 0.5) * dispW, -maxX, maxX) : 0;
+    const bandTop = box.top - canvas.height / 2;
+    const target = bandTop + box.height * 0.42;
+    const yMin = bandTop + box.height - dispH / 2;
+    const yMax = bandTop + dispH / 2;
+    const y = clamp(face ? target - (face.cy - 0.5) * dispH : bandTop + box.height / 2, Math.min(yMin, yMax), Math.max(yMin, yMax));
+    return { scale: r2(scale), x: Math.round(x), y: Math.round(y) };
+}
+
+/** The layout a piece gets: split screen for two people, the full shot over a blur, or follow-face. */
+function pieceLayout(mode, faces, src, canvas) {
+    const portrait = canvas.height > canvas.width * 1.1;
+    const wide = src.width > src.height * 1.15;
+    if (mode === 'fit' && wide && canvas.height >= canvas.width) return 'fit';
+    if ((mode === 'split' || mode === 'auto') && portrait && wide && faces.length >= 2) return 'split';
+    return 'track';
 }
 
 /**
@@ -297,6 +335,7 @@ export async function planEdit({ words, footage, profile, options, trendContext 
     const src = { width: footage.width || canvas.width, height: footage.height || canvas.height };
     const hasSpeech = words.length >= 12;
     const broll = profile.broll || { enabled: false, perMinute: 0, clipSec: 3 };
+    const layoutMode = ['auto', 'track', 'split', 'fit'].includes(options.layout) ? options.layout : profile.layout?.mode || 'track';
     const sfx = profile.sfx || { enabled: false, perMinute: 0, volume: 0.5 };
 
     // 1–2. Cuts and highlight window.
@@ -421,23 +460,54 @@ export async function planEdit({ words, footage, profile, options, trendContext 
         if (!beat) zoomed = false;
         if (zoomed && !p.reframe) punchIns += 1;
         const subject = subjectIn(footage.faceTrack, p.srcStart, p.srcEnd, p.focusCx);
-        const frame = frameFor(subject, zoomed ? 1 + profile.zooms.amount : 1, src, canvas);
+        const zoom = zoomed ? 1 + profile.zooms.amount : 1;
+        const faces = layoutMode === 'track' ? [] : presentFaces(footage.faceTrack, p.srcStart, p.srcEnd);
+        const kind = pieceLayout(layoutMode, faces, src, canvas);
         const slow = profile.zooms.slowZoom && options.zooms && !zoomed;
-        return {
+        const piece = {
             srcStart: r2(p.srcStart),
             srcEnd: r2(p.srcEnd),
             outStart: r2(p.outStart),
             label: zoomed ? `${p.label} · punch-in` : p.label,
-            transform: { scale: frame.scale, x: frame.x, y: frame.y, animation: slow ? 'zoom-in' : 'none', animationAmount: slow ? profile.zooms.amount : 0.2 },
+            transform: null,
             speakers: subject?.speakers || 0,
         };
+        if (kind === 'split') {
+            // Left-hand person on top, right-hand person below; the lower half is a masked overlay.
+            const [left, right] = [...faces].sort((a, b) => b.presence - a.presence).slice(0, 2).sort((a, b) => a.cx - b.cx);
+            const half = canvas.height / 2;
+            const top = frameInBox(left, zoom, src, canvas, { top: 0, height: half });
+            const bottom = frameInBox(right, zoom, src, canvas, { top: half, height: half });
+            piece.transform = { ...top, animation: 'none', animationAmount: 0.2 };
+            piece.layout = { mode: 'split', overlay: { ...bottom }, mask: { x: 0, y: 0.5, w: 1, h: 0.5 } };
+            piece.label = `${piece.label} · split`;
+        } else if (kind === 'fit') {
+            // The whole shot in the middle, the same shot blurred behind it to fill the frame.
+            const cover = frameFor(null, 1, src, canvas);
+            piece.transform = { ...cover, animation: 'none', animationAmount: 0.2 };
+            piece.layout = { mode: 'fit', overlay: { scale: r2(zoom), x: 0, y: 0 }, mask: null, blur: 0.7 };
+        } else {
+            const frame = frameFor(subject, zoom, src, canvas);
+            piece.transform = { scale: frame.scale, x: frame.x, y: frame.y, animation: slow ? 'zoom-in' : 'none', animationAmount: slow ? profile.zooms.amount : 0.2 };
+        }
+        return piece;
     });
+
+    // Transitions where the footage jumps (never inside one continuous take or a split/fit layout).
+    const transitionStyle = profile.transitions || { enabled: false };
+    const transitionPlan =
+        options.transitions !== false && transitionStyle.enabled && transitionStyle.perMinute > 0
+            ? planTransitions(finalPieces, { outDuration, ...transitionStyle, avoid: brollPlan })
+            : [];
+    for (const t of transitionPlan) finalPieces[t.index].transitionIn = { type: t.type, duration: t.duration };
 
     // Sound effects: a hit under the hook, pops on callouts, whooshes into B-roll and punch-ins.
     const punchInStarts = finalPieces.filter((p, i) => /punch-in/.test(p.label) && !/punch-in/.test(finalPieces[i - 1]?.label || '')).map((p) => p.outStart);
+    // Whip pans and flashes get a whoosh centred on the cut.
+    const whooshAt = transitionPlan.filter((t) => t.type === 'ks-whip-carry' || t.type === 'flash').map((t) => Math.max(0, finalPieces[t.index].outStart - 0.27));
     const sfxPlan =
         options.sfx !== false && sfx.enabled && sfx.perMinute > 0
-            ? sfxCues({ outDuration, hook: !!hookTitle, callouts: callouts.map((c) => c.at), broll: brollPlan, punchIns: punchInStarts, perMinute: sfx.perMinute })
+            ? sfxCues({ outDuration, hook: !!hookTitle, callouts: callouts.map((c) => c.at), broll: brollPlan, punchIns: [...whooshAt, ...punchInStarts], perMinute: sfx.perMinute })
             : [];
 
     // 5. Captions on the output timeline.
@@ -543,6 +613,9 @@ export async function planEdit({ words, footage, profile, options, trendContext 
             retakeSec: r2(retakes.reduce((sum, r) => sum + (r.end - r.start), 0)),
             broll: brollPlan.length,
             sfx: sfxPlan.length,
+            transitions: transitionPlan.length,
+            split: finalPieces.filter((p) => p.layout?.mode === 'split').length,
+            fit: finalPieces.filter((p) => p.layout?.mode === 'fit').length,
         },
     };
 }

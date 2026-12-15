@@ -119,6 +119,26 @@ function normalizeChromaKey(raw) {
     };
 }
 
+/** Visible part of an overlay as canvas fractions (split screens); null when absent or the whole frame. */
+export function normalizeMask(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const x = num(raw.x, 0, 0, 1);
+    const y = num(raw.y, 0, 0, 1);
+    const w = num(raw.w, 1, 0, 1 - x);
+    const h = num(raw.h, 1, 0, 1 - y);
+    if (w < 0.02 || h < 0.02) return null;
+    if (x <= 0.001 && y <= 0.001 && w >= 0.999 && h >= 0.999) return null;
+    return { x, y, w, h };
+}
+
+/** Mask in even canvas pixels (4:2:0 pictures place and crop on even pixels). */
+export function maskPixels(mask, W, H) {
+    const even = (v) => Math.max(0, Math.round(v / 2) * 2);
+    const x = Math.min(even(mask.x * W), W - 2);
+    const y = Math.min(even(mask.y * H), H - 2);
+    return { x, y, w: Math.max(2, Math.min(even(mask.w * W), W - x)), h: Math.max(2, Math.min(even(mask.h * H), H - y)) };
+}
+
 function normalizeMedia(item, ownerId) {
     const kind = ['video', 'image', 'audio'].includes(item?.kind) ? item.kind : 'video';
     const speed = num(item.speed, 1, 0.25, 4);
@@ -145,6 +165,7 @@ function normalizeMedia(item, ownerId) {
         // Keyframes (seconds from the element's start); they override the static/camera value per property.
         keyframes: normalizeKeyframes(item.keyframes, 'media'),
         chromaKey: normalizeChromaKey(item.chromaKey),
+        mask: normalizeMask(item.mask),
     };
 }
 
@@ -1024,7 +1045,16 @@ async function composite(basePath, spec, workDir, outPath, onProgress) {
         }
         const ovX = ov.keyframes?.x ? trackExpression(ov.keyframes.x, `(t-${t0})`) : (ov.transform?.x || 0).toFixed(1);
         const ovY = ov.keyframes?.y ? trackExpression(ov.keyframes.y, `(t-${t0})`) : (ov.transform?.y || 0).toFixed(1);
-        graph.push(`${current}[ov${i}]overlay=x='(W-w)/2+(${ovX})':y='(H-h)/2+(${ovY})':enable='between(t,${t0},${t1})':eof_action=pass[vo${i}]`);
+        if (ov.mask) {
+            // Masked (split screen): place the overlay on a transparent canvas, keep only the mask
+            // rectangle, then composite that rectangle where it belongs.
+            const m = maskPixels(ov.mask, W, H);
+            graph.push(`color=c=black@0:s=${W}x${H}:r=${spec.fps}:d=${spec.duration.toFixed(3)},format=yuva420p[mc${i}]`);
+            graph.push(`[mc${i}][ov${i}]overlay=x='(W-w)/2+(${ovX})':y='(H-h)/2+(${ovY})':eof_action=pass:format=yuv420,crop=${m.w}:${m.h}:${m.x}:${m.y}[om${i}]`);
+            graph.push(`${current}[om${i}]overlay=x=${m.x}:y=${m.y}:enable='between(t,${t0},${t1})':eof_action=pass[vo${i}]`);
+        } else {
+            graph.push(`${current}[ov${i}]overlay=x='(W-w)/2+(${ovX})':y='(H-h)/2+(${ovY})':enable='between(t,${t0},${t1})':eof_action=pass[vo${i}]`);
+        }
         current = `[vo${i}]`;
     }
 

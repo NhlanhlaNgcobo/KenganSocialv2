@@ -63,6 +63,7 @@ export function buildEditConfig(uploadIds: Record<string, string>) {
             transitionIn: isMain ? el.transitionIn || null : null,
             // Green/blue screen keys apply to overlays only (preview matches).
             chromaKey: isMain ? null : el.chromaKey || null,
+            mask: isMain ? null : el.mask || null,
         };
     };
 

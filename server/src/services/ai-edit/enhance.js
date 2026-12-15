@@ -159,3 +159,61 @@ export function sfxCues({ outDuration, hook = false, callouts = [], broll = [], 
     }
     return cues.sort((a, b) => a.at - b.at);
 }
+
+/** Transitions that read as a hard cut with motion, fine on a jump cut inside one talk. */
+const FAST_TRANSITIONS = new Set(['ks-whip-carry', 'flash']);
+
+/**
+ * Which cuts get a transition, of what type, at the template's density.
+ * Only cuts where the footage jumps qualify: never between pieces of one continuous take (punch-ins,
+ * re-framing), never into or out of a split-screen or fit layout (its overlay would cut hard while
+ * the picture below dissolved), and never under B-roll. Dissolves and dips need a real jump in time
+ * (1 s or more of footage removed); whip pans and flashes also work on ordinary jump cuts.
+ * Types follow the template's mix in order of its shares, so a 60/40 mix gives 3 of one per 2 of the other.
+ * @param {Array<{srcStart,srcEnd,outStart,layout?}>} pieces  the final main-track pieces
+ * @returns {Array<{index:number,type:string,duration:number}>}  piece index that gets `transitionIn`
+ */
+export function planTransitions(pieces, { outDuration, perMinute, durationSec = 0.4, mix = { fade: 1 }, avoid = [] }) {
+    if (!perMinute || pieces.length < 2) return [];
+    const want = Math.max(1, Math.min(30, Math.round((outDuration / 60) * perMinute)));
+    const spacing = Math.max(3, (outDuration / want) * 0.5);
+    const length = (p) => p.srcEnd - p.srcStart;
+    const candidates = [];
+    for (let i = 1; i < pieces.length; i += 1) {
+        const a = pieces[i - 1];
+        const b = pieces[i];
+        const gap = b.srcStart - a.srcEnd;
+        if (Math.abs(gap) < 0.25) continue; // the same take carries on
+        if (a.layout || b.layout) continue;
+        const at = b.outStart;
+        if (at < 1 || at > outDuration - 1) continue;
+        if (avoid.some((r) => at > r.start - 0.5 && at < r.end + 0.5)) continue;
+        const room = Math.min(length(a), length(b)) * 0.4;
+        if (room < 0.2) continue;
+        candidates.push({ index: i, at, gap: Math.abs(gap), room });
+    }
+    const types = Object.entries(mix)
+        .filter(([, v]) => v > 0)
+        .sort((x, y) => y[1] - x[1]);
+    if (!types.length) return [];
+    const used = Object.fromEntries(types.map(([t]) => [t, 0]));
+    // The type furthest behind its share goes next; dissolves skip cuts that are not real jumps.
+    const nextType = (gap) => {
+        const total = Object.values(used).reduce((a, b) => a + b, 0) + 1;
+        const order = [...types].sort((x, y) => used[x[0]] / total - x[1] - (used[y[0]] / total - y[1]));
+        return order.find(([t]) => gap >= 1 || FAST_TRANSITIONS.has(t))?.[0] || null;
+    };
+    const picked = [];
+    candidates.sort((x, y) => y.gap - x.gap || x.at - y.at);
+    for (const c of candidates) {
+        if (picked.length >= want) break;
+        if (picked.some((p) => Math.abs(p.at - c.at) < spacing)) continue;
+        const type = nextType(c.gap);
+        if (!type) continue;
+        used[type] += 1;
+        const fast = FAST_TRANSITIONS.has(type);
+        const duration = r2(clamp(Math.min(fast ? Math.min(durationSec, 0.35) : durationSec, c.room), 0.2, 1.2));
+        picked.push({ index: c.index, at: c.at, type, duration });
+    }
+    return picked.sort((x, y) => x.index - y.index).map(({ index, type, duration }) => ({ index, type, duration }));
+}

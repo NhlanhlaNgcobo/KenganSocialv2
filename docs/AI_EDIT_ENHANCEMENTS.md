@@ -50,6 +50,93 @@ The presets have their own values:
 | vlog | 2/min | off |
 | cinematic | off | off |
 
+## Transitions and layouts
+
+### What is measured in a reference (`python-service/style_analysis.py`)
+
+**Transitions.** For up to 40 detected cuts, a one-second window around the cut is decoded at 24 fps. Each cut is classified as one of:
+- a hard cut;
+- a dissolve (the picture moves from shot A to shot B over several frames);
+- a dip to black or to white;
+- a flash;
+- a whip (the move happens while frame detail collapses, so it reads as motion blur).
+
+The median transition length is also recorded.
+
+**Layout.** The analysis records two shares of frames:
+- `stackedShare`: frames with two faces one above the other (a split screen);
+- `fitShare`: frames where flat, blurred or black bands sit above and below a detailed middle (a wide shot over a blur).
+
+### How the template learns them (`profile.js`)
+
+**Transitions:** `transitions {enabled, perMinute, durationSec, mix}`.
+- `perMinute` is cuts per minute × the share of cuts that aren't hard cuts.
+- `mix` maps the measured kinds to editor transitions:
+
+| Measured | Editor transition |
+|---|---|
+| dissolve | `fade` |
+| black | `fadeblack` |
+| white | `fadewhite` |
+| flash | `flash` |
+| whip | `ks-whip-carry` |
+
+- Transitions are only switched on when at least 2 of the checked cuts, and at least 10% of them, are not hard cuts.
+- Templates with several references average their mixes.
+
+**Layout:** `layout {mode}`.
+
+| Mode | When it's learned |
+|---|---|
+| `split` | `stackedShare` is 0.25 or more |
+| `fit` | `fitShare` is 0.35 or more |
+| `track` | otherwise (follow the face) |
+
+Templates with several references take the majority mode.
+
+**Older references** were learned before this measurement existed. A template made only from those falls back to defaults by pacing:
+- fast: whips and flashes;
+- medium: hard cuts;
+- slow: dissolves.
+
+Re-adding a reference measures it properly.
+
+### Where an edit places them
+
+**Transitions** (`enhance.js` `planTransitions`):
+- They only go on cuts where the footage jumps.
+- Never inside one continuous take (punch-ins, re-framing).
+- Never at a split or fit piece.
+- Never under B-roll.
+- Dissolves and dips need at least 1 s of removed footage. Whips and flashes also go on ordinary jump cuts and are kept to 0.35 s or less.
+- Types follow the template's mix.
+- Each transition is at most 40% of the shorter neighbouring piece.
+- Whip and flash transitions get a whoosh when sound effects are on.
+
+**Layouts** (`planner.js` `pieceLayout`, `frameInBox`):
+- **split:** applies in vertical edits of wide footage when two people are on screen for a piece. The left-hand person fills the top half (main track) and the right-hand person fills the lower half: a copy of the piece on an **AI layout** track with a frame mask.
+- **fit:** the main piece is the same shot covering the frame and blurred, and the layout track holds the whole shot.
+- **auto:** split when two people are on screen, otherwise follow-face.
+
+The edit option **Layout** chooses Style (the template's layout), Auto, Follow face, Split speakers or Full frame. **Transitions** is a toggle.
+
+### Frame mask (new editor capability)
+
+Overlay clips can have `mask {x, y, w, h}`, in canvas fractions.
+- **Preview:** CSS `clip-path: inset(...)` on the layer.
+- **Export** (`timeline-render.service.js`): the overlay is placed on a transparent canvas, cropped to the mask rectangle in even pixels, and composited there. This also works with keyframed positions.
+- **Test:** `export-limits.test.ts` renders a red/blue split and checks both halves.
+
+### Editor templates (Templates › Auto-cut)
+
+- **Transitions:**
+  - A template's transition no longer goes on every cut (`lib/cut-transitions.ts`).
+  - Dissolves and dips stay on cuts that skip a second or more. Zoom, flash, glitch and whip-style transitions also work on jump cuts.
+  - A transition is never longer than 80% of the shorter piece.
+  - Before, "tidy" templates faded on every removed pause.
+- **Wide footage:** vertical templates now offer **Crop to fill** or **Whole shot** (over a blurred copy). Podcast clip and Customer testimonial default to Whole shot, so both speakers stay visible. The card thumbnail previews the chosen layout.
+- **Category menu:** a broken separator character ("Gym ? 10 recipes") is fixed.
+
 ## Configuration and rollback
 
 - **B-roll video** needs `PEXELS_API_KEY`, a free key from pexels.com/api, which the Stock panel already uses.
@@ -57,7 +144,7 @@ The presets have their own values:
   - If nothing is found, the edit is made without cutaways and says so.
   - Searches are cached for 10 minutes (`services/stock-search.js`, shared with the Stock panel).
 - **Sound effects** need no service, key or download.
-- **Rollback:** each feature can be switched off per edit with its toggle. Turning all three off produces the same plan as before. The new fields are optional in the client, so plans saved earlier still apply.
+- **Rollback:** each feature can be switched off per edit with its toggle. Turning all of them off (retakes, B-roll, sound effects, transitions) and choosing Layout › Follow face produces the same plan as before. The new fields are optional in the client, so plans saved earlier still apply.
 
 ## Limits
 
@@ -83,5 +170,11 @@ The presets have their own values:
 | Blender MCP | GPL | Not used. |
 
 ## Tests
+
+- **Layouts and transitions:** `server/tests/security/edit-layout-transitions.test.ts`.
+- **Overlay mask render:** `server/tests/security/export-limits.test.ts`.
+- **Transition classifier:** `python-service/tests/test_style_transitions.py` (cut, dissolve, dip to black or white, whip, fit frames).
+- **Other enhancements:** the file below.
+
 
 `server/tests/security/edit-enhance.test.ts`: retakes, range subtraction, B-roll spacing and avoidance, the sound-effect budget, profile learning and defaults, template merging, B-roll lookup fallbacks, and a planner run with AI off.

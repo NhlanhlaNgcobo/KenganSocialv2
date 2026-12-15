@@ -236,6 +236,9 @@ function normalizeOptions(raw: any = {}) {
         removeRetakes: raw.removeRetakes !== false,
         broll: raw.broll !== false,
         sfx: raw.sfx !== false,
+        transitions: raw.transitions !== false,
+        // 'style' uses the template's layout; the others override it.
+        layout: ['style', 'auto', 'track', 'split', 'fit'].includes(raw.layout) ? raw.layout : 'style',
     };
 }
 

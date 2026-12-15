@@ -13,7 +13,7 @@ import { describe, sanitizeProfile } from './profile.js';
 
 export const MAX_REFERENCES = 10;
 export const MAX_TEMPLATES = 50;
-const PROFILE_KEYS = ['format', 'pacing', 'zooms', 'color', 'captions', 'hook', 'callouts', 'broll', 'sfx'];
+const PROFILE_KEYS = ['format', 'pacing', 'zooms', 'color', 'captions', 'hook', 'callouts', 'broll', 'sfx', 'transitions', 'layout'];
 
 const median = (values) => {
     const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
@@ -51,6 +51,15 @@ export function referenceFrom(profile, { id, source = {}, thumbnail = null, adde
     };
 }
 
+/** Average of several transition mixes ({type: share}), renormalised. */
+function mergeMix(mixes) {
+    const sum = {};
+    const present = mixes.filter((m) => m && typeof m === 'object');
+    for (const m of present) for (const [k, v] of Object.entries(m)) sum[k] = (sum[k] || 0) + (Number(v) || 0);
+    const total = Object.values(sum).reduce((a, b) => a + b, 0);
+    return total ? Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, round(v / total, 2)])) : { fade: 1 };
+}
+
 /** Combines the references' measured profiles into one style. */
 export function mergeReferences(references) {
     const profiles = references.map((r) => r.profile || {});
@@ -65,7 +74,7 @@ export function mergeReferences(references) {
     const stats = statKeys.length ? Object.fromEntries(statKeys.map((k) => [k, round(median(pick(['color', 'stats', k])), 4)]).filter(([, v]) => Number.isFinite(v))) : null;
     const targets = profiles.map((p) => p.color?.target).filter(Boolean);
 
-    return {
+    const merged = {
         format: { ratio: vote(['format', 'ratio']) },
         pacing: {
             label: vote(['pacing', 'label']),
@@ -103,9 +112,20 @@ export function mergeReferences(references) {
         callouts: { enabled: vote(['callouts', 'enabled']), perMinute: num(['callouts', 'perMinute'], 1) },
         broll: { enabled: vote(['broll', 'enabled']), perMinute: num(['broll', 'perMinute'], 1), clipSec: num(['broll', 'clipSec'], 1), share: num(['broll', 'share'], 2) },
         sfx: { enabled: vote(['sfx', 'enabled']), perMinute: num(['sfx', 'perMinute'], 1), volume: num(['sfx', 'volume'], 2), estimated: vote(['sfx', 'estimated']) },
+        transitions: {
+            enabled: vote(['transitions', 'enabled']),
+            perMinute: num(['transitions', 'perMinute'], 1),
+            durationSec: num(['transitions', 'durationSec'], 2),
+            mix: mergeMix(profiles.map((p) => p.transitions?.mix)),
+        },
+        layout: { mode: vote(['layout', 'mode']) },
         speech: { wordsPerSecond: num(['speech', 'wordsPerSecond'], 2) ?? null },
         measured: { references: profiles.length, avgShotSec: num(['pacing', 'avgShotSec'], 2), cutsPerMinute: num(['pacing', 'cutsPerMinute'], 1) },
     };
+    // Sections no reference measured (added after those references were learned) are left out,
+    // so the defaults for the style's pacing apply instead of an empty, switched-off section.
+    for (const key of ['broll', 'sfx', 'transitions', 'layout']) if (!profiles.some((p) => p[key])) delete merged[key];
+    return merged;
 }
 
 function deepMerge(base, patch) {

@@ -67,6 +67,15 @@ export interface MediaElement extends BaseTimelineElement {
     beats?: BeatInfo | null;
     /** Green/blue screen key (overlay tracks only, lib/chroma-key.ts). */
     chromaKey?: ChromaKey | null;
+    /** Overlay tracks only: the part of the frame the clip shows in, as canvas fractions (split screens). */
+    mask?: FrameMask | null;
+}
+
+export interface FrameMask {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
 }
 
 export interface ChromaKey {

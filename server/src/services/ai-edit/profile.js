@@ -28,6 +28,8 @@ export const PRESETS = [
         callouts: { enabled: true, perMinute: 0.6 },
         broll: { enabled: true, perMinute: 1.5, clipSec: 3.5 },
         sfx: { enabled: true, perMinute: 2, volume: 0.4 },
+        transitions: { enabled: false, perMinute: 0, durationSec: 0.4, mix: { fade: 1 } },
+        layout: { mode: 'auto' },
     },
     {
         id: 'preset-viral-talking',
@@ -43,6 +45,8 @@ export const PRESETS = [
         callouts: { enabled: true, perMinute: 4 },
         broll: { enabled: true, perMinute: 4, clipSec: 2.5 },
         sfx: { enabled: true, perMinute: 10, volume: 0.55 },
+        transitions: { enabled: true, perMinute: 2, durationSec: 0.3, mix: { 'ks-whip-carry': 0.6, flash: 0.4 } },
+        layout: { mode: 'track' },
     },
     {
         id: 'preset-clean-vlog',
@@ -58,6 +62,8 @@ export const PRESETS = [
         callouts: { enabled: false, perMinute: 0 },
         broll: { enabled: true, perMinute: 2, clipSec: 3 },
         sfx: { enabled: false, perMinute: 0, volume: 0.4 },
+        transitions: { enabled: true, perMinute: 1, durationSec: 0.4, mix: { fade: 0.6, 'ks-whip-carry': 0.4 } },
+        layout: { mode: 'track' },
     },
     {
         id: 'preset-cinematic',
@@ -73,6 +79,8 @@ export const PRESETS = [
         callouts: { enabled: false, perMinute: 0 },
         broll: { enabled: false, perMinute: 0, clipSec: 4 },
         sfx: { enabled: false, perMinute: 0, volume: 0.35 },
+        transitions: { enabled: true, perMinute: 1.5, durationSec: 0.8, mix: { fade: 0.6, fadeblack: 0.4 } },
+        layout: { mode: 'fit' },
     },
 ];
 
@@ -171,6 +179,8 @@ export function profileFromMetrics(m, words = []) {
         pacing: { label, maxPauseSec, avgShotSec: avgShot, cutsPerMinute: pacing.cutsPerMinute || 0 },
         broll,
         sfx,
+        transitions: transitionsFrom(m.transitions, cpm, label),
+        layout: layoutFrom(m.layout),
         zooms,
         color: { look: lookOf(m.color), stats: m.color || null },
         captions,
@@ -201,6 +211,8 @@ export function describe(profile) {
             : 'no burned-in captions',
         p.broll?.enabled ? `B-roll cutaways about ${p.broll.perMinute} times a minute` : null,
         p.sfx?.enabled ? `sound effects about ${p.sfx.perMinute} times a minute` : null,
+        p.transitions?.enabled ? `${transitionWords(p.transitions.mix)} about ${p.transitions.perMinute} times a minute` : null,
+        p.layout?.mode === 'split' ? 'two speakers stacked in a split screen' : p.layout?.mode === 'fit' ? 'the full shot over a blurred background' : null,
     ].filter(Boolean);
     return `${parts.join(', ')}.`.replace(/^./, (c) => c.toUpperCase());
 }
@@ -282,17 +294,60 @@ export function sanitizeProfile(raw = {}) {
         callouts: { enabled: !!raw.callouts?.enabled, perMinute: clamp(Number(raw.callouts?.perMinute) || 0, 0, 10) },
         broll: sanitizeBroll(raw.broll, raw.pacing?.label),
         sfx: sanitizeSfx(raw.sfx, raw.pacing?.label),
+        transitions: sanitizeTransitions(raw.transitions, raw.pacing?.label),
+        layout: { mode: LAYOUT_MODES.includes(raw.layout?.mode) ? raw.layout.mode : 'track' },
         speech: { wordsPerSecond: Number(raw.speech?.wordsPerSecond) || null },
         measured: raw.measured && typeof raw.measured === 'object' ? raw.measured : null,
         source: raw.source && typeof raw.source === 'object' ? { type: String(raw.source.type || 'upload').slice(0, 20), url: raw.source.url ? String(raw.source.url).slice(0, 500) : null, title: raw.source.title ? String(raw.source.title).slice(0, 150) : null } : { type: 'upload' },
     };
 }
 
+/** Measured transition kinds (python-service style_analysis.py) → editor transitions. */
+const TRANSITION_FOR = { dissolve: 'fade', black: 'fadeblack', white: 'fadewhite', flash: 'flash', whip: 'ks-whip-carry' };
+export const AI_TRANSITIONS = Object.values(TRANSITION_FOR);
+
+/** How often the reference uses a transition instead of a hard cut, and which ones. */
+export function transitionsFrom(t, cutsPerMinute, pace) {
+    if (!t || !(t.checked >= 3)) return { ...(BY_PACE[pace] || BY_PACE.medium).transitions };
+    const soft = Object.entries(t.counts || {}).filter(([k, n]) => k !== 'cut' && TRANSITION_FOR[k] && n > 0);
+    const softCount = soft.reduce((sum, [, n]) => sum + n, 0);
+    const share = softCount / t.checked;
+    const enabled = softCount >= 2 && share >= 0.1;
+    const mix = enabled ? Object.fromEntries(soft.map(([k, n]) => [TRANSITION_FOR[k], round(n / softCount, 2)])) : { fade: 1 };
+    return {
+        enabled,
+        perMinute: enabled ? round(clamp((cutsPerMinute || 0) * share, 0.3, 12), 1) : 0,
+        durationSec: round(clamp(Number(t.medianSec) || 0.4, 0.2, 1.2), 2),
+        mix,
+        share: round(share, 2),
+    };
+}
+
+/** Split screen when the reference stacks two people, full frame over a blur when it letterboxes. */
+export function layoutFrom(l) {
+    if (!l) return { mode: 'track' };
+    if (l.stackedShare >= 0.25) return { mode: 'split', stackedShare: l.stackedShare };
+    if (l.fitShare >= 0.35) return { mode: 'fit', fitShare: l.fitShare };
+    return { mode: 'track' };
+}
+
 /** Styles saved before B-roll and sound effects existed get them from their pacing. */
 const BY_PACE = {
-    fast: { broll: { enabled: true, perMinute: 4, clipSec: 2.5 }, sfx: { enabled: true, perMinute: 8, volume: 0.5 } },
-    medium: { broll: { enabled: true, perMinute: 2, clipSec: 3 }, sfx: { enabled: true, perMinute: 3, volume: 0.45 } },
-    slow: { broll: { enabled: false, perMinute: 0, clipSec: 4 }, sfx: { enabled: false, perMinute: 0, volume: 0.4 } },
+    fast: {
+        broll: { enabled: true, perMinute: 4, clipSec: 2.5 },
+        sfx: { enabled: true, perMinute: 8, volume: 0.5 },
+        transitions: { enabled: true, perMinute: 1.5, durationSec: 0.3, mix: { 'ks-whip-carry': 0.6, flash: 0.4 } },
+    },
+    medium: {
+        broll: { enabled: true, perMinute: 2, clipSec: 3 },
+        sfx: { enabled: true, perMinute: 3, volume: 0.45 },
+        transitions: { enabled: false, perMinute: 0, durationSec: 0.4, mix: { fade: 1 } },
+    },
+    slow: {
+        broll: { enabled: false, perMinute: 0, clipSec: 4 },
+        sfx: { enabled: false, perMinute: 0, volume: 0.4 },
+        transitions: { enabled: true, perMinute: 1, durationSec: 0.7, mix: { fade: 1 } },
+    },
 };
 
 function sanitizeBroll(b, pace) {
@@ -308,6 +363,31 @@ function sanitizeSfx(x, pace) {
     if (x.estimated) out.estimated = true;
     return out;
 }
+
+export const LAYOUT_MODES = ['auto', 'track', 'split', 'fit'];
+
+function sanitizeTransitions(t, pace) {
+    if (!t || typeof t !== 'object') return JSON.parse(JSON.stringify((BY_PACE[pace] || BY_PACE.medium).transitions));
+    const entries = Object.entries(t.mix && typeof t.mix === 'object' ? t.mix : {}).filter(([k, v]) => AI_TRANSITIONS.includes(k) && Number(v) > 0);
+    const total = entries.reduce((sum, [, v]) => sum + Number(v), 0);
+    const out = {
+        enabled: !!t.enabled,
+        perMinute: clamp(Number(t.perMinute) || 0, 0, 12),
+        durationSec: clamp(Number(t.durationSec) || 0.4, 0.2, 1.2),
+        mix: total ? Object.fromEntries(entries.map(([k, v]) => [k, Math.round((Number(v) / total) * 100) / 100])) : { fade: 1 },
+    };
+    if (Number.isFinite(Number(t.share))) out.share = clamp(Number(t.share), 0, 1);
+    return out;
+}
+
+const TRANSITION_WORDS = { fade: 'dissolves', fadeblack: 'dips to black', fadewhite: 'dips to white', flash: 'flash cuts', 'ks-whip-carry': 'whip pans' };
+const transitionWords = (mix = {}) =>
+    Object.entries(mix)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k]) => TRANSITION_WORDS[k])
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(' and ') || 'transitions';
 
 export function sanitizeGrade(g = {}) {
     return {

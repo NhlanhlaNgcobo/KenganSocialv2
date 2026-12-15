@@ -4,7 +4,8 @@ import { EFFECTS, TRANSITIONS } from '../../lib/fx';
 import { Loader2, Wand2 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { musicApi, type SongGenres } from '../../../lib/music-api';
-import { applyTemplate, TEMPLATES, type AutoCutTemplate, type TemplateMusic } from '../../lib/templates';
+import { applyTemplate, TEMPLATES, wideLayout, type AutoCutTemplate, type TemplateMusic, type WideFootage } from '../../lib/templates';
+import { CANVAS_SIZES } from '../../constants';
 import { useAiStore } from '../../stores/ai-store';
 import { useTimelineStore } from '../../stores/timeline-store';
 import { useUiStore } from '../../stores/ui-store';
@@ -50,11 +51,16 @@ function AutoCutTemplates() {
     const [category, setCategory] = useState('all');
     const [excluded, setExcluded] = useState<string[]>([]);
     const [pace, setPace] = useState(1);
+    const [wide, setWide] = useState<WideFootage | undefined>(undefined);
     const items = useMediaStore((s) => s.items);
     const footage = items.filter((item) => item.type !== 'audio');
     const automatic = arrangeClips(selected.recipe || [], footage.filter((m) => !excluded.includes(m.id)));
     const assigned = (selected.recipe || []).map((_, i) => sourceIds[i] || automatic[i] || '');
-    const sourceThumb = footage.find((item) => item.id === sourceMediaId)?.thumbnailUrl;
+    const source = footage.find((item) => item.id === sourceMediaId);
+    const sourceThumb = source?.thumbnailUrl;
+    /** How the chosen footage will sit in a template's frame (cards and the apply panel). */
+    const layoutFor = (t: AutoCutTemplate, choice?: WideFootage) => (source ? wideLayout(t, source, CANVAS_SIZES[t.ratio], choice) : 'crop');
+    const sourceIsWide = !!source && (source.width || 0) > (source.height || 0) * 1.15;
     const visible = TEMPLATES.filter((t) => matchesPreset(t.id, `${t.name} ${t.description}`, query, collection) && (category === 'all' || t.category === category));
     const [texts, setTexts] = useState<Record<string, string>>({});
     const [running, setRunning] = useState<{ stage: string; progress: number } | null>(null);
@@ -73,6 +79,7 @@ function AutoCutTemplates() {
         setTexts({});
         setSourceIds([]);
         setPace(1);
+        setWide(undefined);
         setMusic({ genre: t.music?.genre || '', vocals: t.music?.vocals || 'any' });
     };
 
@@ -97,6 +104,7 @@ function AutoCutTemplates() {
                 ctaText: texts.ctaText,
                 lowerThird: texts.lowerThird,
                 music: music.genre ? music : null,
+                wide,
                 signal: controller.current.signal,
                 onStage: (stage, progress) => setRunning({ stage, progress }),
             });
@@ -115,13 +123,21 @@ function AutoCutTemplates() {
             <PresetSearch query={query} onQuery={setQuery} collection={collection} onCollection={setCollection} count={visible.length} />
 
             <select className="ke-select" aria-label="Template category" value={category} onChange={(e) => setCategory(e.target.value)}>
-                <option value="all">All stories</option><option value="gym">Gym ? 10 recipes</option><option value="lifestyle">Lifestyle ? 10 recipes</option><option value="vlog">Vlog ? 10 recipes</option>
+                <option value="all">All stories</option><option value="gym">Gym · 10 recipes</option><option value="lifestyle">Lifestyle · 10 recipes</option><option value="vlog">Vlog · 10 recipes</option>
             </select>
             <div className="ke-tpl-list">
                 {visible.map((t) => (
                     <button key={t.id} className={`ke-tpl ${selected.id === t.id ? 'is-active' : ''}`} onClick={() => choose(t)} disabled={!!running}>
                         <div className={`ke-tpl__frame is-${t.ratio.replace(':', 'x')}`} aria-hidden="true">
-                            <span style={{ filter: FILTER_PREVIEW_CSS[t.filter], background: sourceThumb ? `url(${sourceThumb}) center / cover` : undefined }} />
+                            {sourceThumb && layoutFor(t, t.id === selected.id ? wide : undefined) === 'fit' ? (
+                                // Whole shot over a blurred copy: what this template does with the chosen wide footage.
+                                <span className="is-fit" style={{ filter: FILTER_PREVIEW_CSS[t.filter] }}>
+                                    <i style={{ backgroundImage: `url(${sourceThumb})` }} />
+                                    <b style={{ backgroundImage: `url(${sourceThumb})` }} />
+                                </span>
+                            ) : (
+                                <span style={{ filter: FILTER_PREVIEW_CSS[t.filter], background: sourceThumb ? `url(${sourceThumb}) center / cover` : undefined }} />
+                            )}
                         </div>
                         <div className="ke-tpl__body">
                             <strong>{t.name}</strong>
@@ -169,6 +185,19 @@ function AutoCutTemplates() {
                 <label className="ke-range"><span>Edit pace</span><input aria-label="Template edit pace" disabled={!!running} type="range" min={0.5} max={2} step={0.1} value={pace} onChange={(e) => setPace(Number(e.target.value))} /><strong>{pace.toFixed(1)}×</strong></label>
                 <p className="ke-note">Pace changes shot lengths. Short sources are trimmed to what is available. Cuts use this recipe’s timing; they are not automatically synced to music.</p>
             </div> : null}
+
+            {!selected.recipe && sourceIsWide && CANVAS_SIZES[selected.ratio].height > CANVAS_SIZES[selected.ratio].width ? (
+                <div className="ke-field">
+                    <span>Wide footage</span>
+                    <div className="ke-seg ke-seg--text">
+                        {(['crop', 'fit'] as const).map((w) => (
+                            <button key={w} className={layoutFor(selected, wide) === w ? 'is-active' : ''} onClick={() => setWide(w)} disabled={!!running} title={w === 'crop' ? 'Fill the frame; the sides of the shot are cut off' : 'Everyone stays in shot, over a blurred copy'}>
+                                {w === 'crop' ? 'Crop to fill' : 'Whole shot'}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
 
             {textFields.length ? (
                 <div className="ke-stack">

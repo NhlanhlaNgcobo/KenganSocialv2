@@ -262,6 +262,11 @@ const PreviewLayer = memo(function PreviewLayer({ track, element, z, active, tim
     const kfOpacity = animatedValues?.opacity ?? 1;
     // Incoming clips draw above outgoing ones during a transition.
     const zIndex = z * 2 + (tr?.incoming ? 1 : 0);
+    // Split screens: an overlay shows only inside its mask rectangle (export matches).
+    const mask = !track.isMain && mediaEl.mask ? mediaEl.mask : null;
+    const maskStyle: React.CSSProperties | null = mask
+        ? { clipPath: `inset(${mask.y * 100}% ${(1 - mask.x - mask.w) * 100}% ${(1 - mask.y - mask.h) * 100}% ${mask.x * 100}%)` }
+        : null;
     const vig = track.isMain && mediaEl.color?.vignette?.amount ? mediaEl.color.vignette : null;
     const overlays = [
         ...(fx?.overlays.map((o, i) => <div key={i} className="ke-preview__fx" style={o} />) || []),
@@ -274,7 +279,7 @@ const PreviewLayer = memo(function PreviewLayer({ track, element, z, active, tim
     const gradedColor = webgl2Available && mediaEl.color && !isNeutralColor(mediaEl.color) ? mediaEl.color : null;
     if (media.type === 'image') {
         return active ? (
-            <div className="ke-preview__tx" style={{ zIndex, ...tr?.style }}>
+            <div className="ke-preview__tx" style={{ zIndex, ...tr?.style, ...maskStyle }}>
                 {gradedColor || chromaKey ? (
                     <GradedImage src={media.url} color={gradedColor} chromaKey={chromaKey} style={{ filter: `${previewFilter(mediaEl.filter, mediaEl.grade)}${fx?.filter || ''}`.replace(/^none /, ''), transform, opacity: kfOpacity }} />
                 ) : (
@@ -291,7 +296,7 @@ const PreviewLayer = memo(function PreviewLayer({ track, element, z, active, tim
         ) : null;
     }
     return (
-        <div className="ke-preview__tx" style={{ zIndex, ...(active ? tr?.style : null) }}>
+        <div className="ke-preview__tx" style={{ zIndex, ...(active ? tr?.style : null), ...maskStyle }}>
             <div className="ke-preview__layer" style={{ transform, ...(kfOpacity < 1 ? { opacity: kfOpacity } : {}) }}>
                 <MediaLayer
                     kind={media.type === 'audio' ? 'audio' : 'video'}

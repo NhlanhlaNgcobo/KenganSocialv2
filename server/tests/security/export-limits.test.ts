@@ -101,3 +101,45 @@ test('exports: a real timeline renders at 720p with audio when capped', { timeou
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('exports: an overlay mask shows the overlay only inside its rectangle (split screen)', { timeout: 240000 }, async () => {
+    const { FFMPEG, run } = await import('../../src/services/ffmpeg-runner.js');
+    const { storeUpload } = await import('../../src/services/manual-edit.service.js');
+    const { renderTimeline, normalizeMask, maskPixels } = await import('../../src/services/timeline-render.service.js');
+    assert.equal(normalizeMask({ x: 0, y: 0, w: 1, h: 1 }), null);
+    assert.equal(normalizeMask({ x: 0.5, y: 0, w: 0.01, h: 1 }), null);
+    assert.deepEqual(normalizeMask({ x: 0, y: 0.5, w: 1, h: 0.9 }), { x: 0, y: 0.5, w: 1, h: 0.5 });
+    assert.deepEqual(maskPixels({ x: 0, y: 0.5, w: 1, h: 0.5 }, 720, 1281), { x: 0, y: 640, w: 720, h: 640 });
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mask-test-'));
+    const make = async (name: string, color: string) => {
+        const file = path.join(dir, name);
+        await run(FFMPEG, ['-hide_banner', '-y', '-f', 'lavfi', '-i', `color=c=${color}:size=1080x1920:rate=30`, '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', file]);
+        return file;
+    };
+    const uid = `test-${randomUUID()}`;
+    const red = randomUUID();
+    const blue = randomUUID();
+    storeUpload(red, await make('red.mp4', 'red'), uid);
+    storeUpload(blue, await make('blue.mp4', 'blue'), uid);
+    const config = {
+        version: 2,
+        exportFormat: 'tiktok',
+        fps: 30,
+        duration: 2,
+        main: [{ source: red, kind: 'video', sourceStart: 0, sourceEnd: 2, timelineStart: 0 }],
+        overlays: [{ source: blue, kind: 'video', sourceStart: 0, sourceEnd: 2, timelineStart: 0, volume: 0, mask: { x: 0, y: 0.5, w: 1, h: 0.5 } }],
+    };
+    const out = await renderTimeline(config, uid, () => {}, { maxShortSide: 720 });
+    try {
+        const frame = path.join(dir, 'frame.rgb');
+        await run(FFMPEG, ['-hide_banner', '-y', '-ss', '1', '-i', out, '-frames:v', '1', '-vf', 'scale=1:4:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', frame]);
+        const px = fs.readFileSync(frame);
+        const [top, bottom] = [px.subarray(0, 3), px.subarray(9, 12)];
+        assert.ok(top[0] > 180 && top[2] < 80, `top is red: ${[...top]}`);
+        assert.ok(bottom[2] > 180 && bottom[0] < 80, `bottom is blue: ${[...bottom]}`);
+    } finally {
+        fs.rmSync(out, { force: true });
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

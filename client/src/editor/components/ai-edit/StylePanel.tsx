@@ -40,6 +40,15 @@ export function CaptionSample({ style }: { style: StyleProfile }) {
     );
 }
 
+const TRANSITION_NAMES: Record<string, string> = { fade: 'dissolve', fadeblack: 'dip to black', fadewhite: 'dip to white', flash: 'flash', 'ks-whip-carry': 'whip' };
+const LAYOUT_NAMES: Record<string, string> = { auto: 'split for two people, else follow face', track: 'follow face', split: 'split speakers', fit: 'full frame over blur' };
+const transitionNames = (mix: Record<string, number | undefined>) =>
+    Object.entries(mix)
+        .sort((a, b) => (b[1] || 0) - (a[1] || 0))
+        .map(([k]) => TRANSITION_NAMES[k] || k)
+        .slice(0, 2)
+        .join(' + ');
+
 export function StyleFacts({ style }: { style: StyleProfile }) {
     const c = style.captions;
     return (
@@ -83,6 +92,18 @@ export function StyleFacts({ style }: { style: StyleProfile }) {
                 <div>
                     <span>Sound effects</span>
                     <strong>{style.sfx.enabled ? `~${style.sfx.perMinute}×/min${style.sfx.estimated ? ' (estimated)' : ''}` : 'none'}</strong>
+                </div>
+            ) : null}
+            {style.transitions ? (
+                <div>
+                    <span>Transitions</span>
+                    <strong>{style.transitions.enabled ? `${transitionNames(style.transitions.mix)} ~${style.transitions.perMinute}×/min · ${style.transitions.durationSec}s` : 'hard cuts'}</strong>
+                </div>
+            ) : null}
+            {style.layout ? (
+                <div>
+                    <span>Layout</span>
+                    <strong>{LAYOUT_NAMES[style.layout.mode] || 'follow face'}</strong>
                 </div>
             ) : null}
         </div>

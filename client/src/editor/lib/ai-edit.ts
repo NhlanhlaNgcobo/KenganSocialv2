@@ -7,7 +7,7 @@ import { CANVAS_SIZES, DEFAULT_TEXT } from '../constants';
 import { useMediaStore } from '../stores/media-store';
 import { useProjectStore } from '../stores/project-store';
 import { useTimelineStore } from '../stores/timeline-store';
-import type { AspectRatio, ColorGrade, MediaElement, TextAnimation, TextElement } from '../types';
+import type { AspectRatio, ColorGrade, FrameMask, MediaElement, TextAnimation, TextElement, TransitionType } from '../types';
 import { generateId } from './time';
 import { colorFromLegacy } from './grade';
 import { editorApi } from './editor-api';
@@ -48,6 +48,10 @@ export interface StyleProfile {
     broll?: { enabled: boolean; perMinute: number; clipSec: number; share?: number };
     /** Sound effects on hooks, callouts and cuts (estimated from the reference's cutting pace). */
     sfx?: { enabled: boolean; perMinute: number; volume: number; estimated?: boolean };
+    /** Transitions instead of hard cuts at jumps: how often, how long, and which ({type: share}). */
+    transitions?: { enabled: boolean; perMinute: number; durationSec: number; mix: Partial<Record<TransitionType, number>>; share?: number };
+    /** split: two people stacked; fit: the whole shot over a blur; track: follow the face; auto: split when two people are on screen. */
+    layout?: { mode: LayoutMode };
     measured?: Record<string, number | null> | null;
 }
 
@@ -60,6 +64,8 @@ export interface TemplateReference {
 
 /** Where a learned reference goes: a new template with this name, or an existing template. */
 export type LearnTarget = { name?: string; templateId?: string };
+
+export type LayoutMode = 'auto' | 'track' | 'split' | 'fit';
 
 export interface EditOptions {
     ratio: 'auto' | AspectRatio;
@@ -76,6 +82,8 @@ export interface EditOptions {
     removeRetakes: boolean;
     broll: boolean;
     sfx: boolean;
+    transitions: boolean;
+    layout: 'style' | LayoutMode;
 }
 
 export const DEFAULT_EDIT_OPTIONS: EditOptions = {
@@ -93,6 +101,8 @@ export const DEFAULT_EDIT_OPTIONS: EditOptions = {
     removeRetakes: true,
     broll: true,
     sfx: true,
+    transitions: true,
+    layout: 'style',
 };
 
 interface PlanText {
@@ -120,6 +130,9 @@ export interface EditPlan {
         outStart: number;
         label: string;
         transform: { scale: number; x: number; y: number; animation: 'none' | 'zoom-in' | 'zoom-out'; animationAmount: number };
+        transitionIn?: { type: TransitionType; duration: number };
+        /** split: `overlay` frames the second person in the masked lower half; fit: `overlay` is the whole shot over the blurred piece. */
+        layout?: { mode: 'split' | 'fit'; overlay: { scale: number; x: number; y: number }; mask: FrameMask | null; blur?: number };
     }[];
     captions: {
         style: Partial<TextElement> & { y: number };
@@ -149,6 +162,9 @@ export interface EditPlan {
         retakeSec?: number;
         broll?: number;
         sfx?: number;
+        transitions?: number;
+        split?: number;
+        fit?: number;
     };
 }
 
@@ -260,7 +276,27 @@ export async function applyEditPlan(plan: EditPlan, mediaId: string): Promise<st
         // The quick grade becomes Lumetri settings: exact GPU preview, editable in Colour.
         color: plan.grade ? colorFromLegacy(plan.grade) : null,
         transform: { scale: p.transform.scale, x: p.transform.x, y: p.transform.y, rotation: 0, flipH: false, flipV: false, animation: p.transform.animation, animationAmount: p.transform.animationAmount },
+        ...(p.transitionIn ? { transitionIn: { type: p.transitionIn.type, duration: p.transitionIn.duration } } : {}),
+        // Fit layout: this piece is the blurred backdrop behind the whole shot.
+        ...(p.layout?.mode === 'fit' ? { effects: [{ type: 'blur' as const, amount: p.layout.blur ?? 0.7, enabled: true }] } : {}),
     }));
+
+    // Split screens and fit layouts: a second copy of the piece on an overlay track, muted (the
+    // main track carries the sound); split copies show only in the lower half.
+    const layout: MediaElement[] = plan.pieces
+        .map((p, i) => ({ p, base: main[i] }))
+        .filter(({ p }) => p.layout)
+        .map(({ p, base }) => ({
+            ...base,
+            id: generateId('lay'),
+            name: p.layout!.mode === 'split' ? `${p.label} · second speaker` : `${p.label} · full shot`,
+            muted: true,
+            volume: 0,
+            effects: undefined,
+            transitionIn: undefined,
+            transform: { scale: p.layout!.overlay.scale, x: p.layout!.overlay.x, y: p.layout!.overlay.y, rotation: 0, flipH: false, flipV: false, animation: 'none', animationAmount: 0.2 },
+            mask: p.layout!.mask,
+        }));
 
     const { y: captionY, ...captionStyle } = plan.captions.style;
     const captions: TextElement[] = plan.captions.items.map((c) => ({
@@ -305,6 +341,7 @@ export async function applyEditPlan(plan: EditPlan, mediaId: string): Promise<st
         ],
         [
             { name: 'AI B-roll', type: 'media', elements: broll },
+            { name: 'AI layout', type: 'media', elements: layout },
             { name: 'AI sound effects', type: 'audio', elements: sfx },
         ]
     );

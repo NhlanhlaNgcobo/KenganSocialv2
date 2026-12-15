@@ -1707,6 +1707,29 @@
     height: 23px;
 }
 
+.ke-tpl__frame span.is-fit {
+    position: relative;
+    overflow: hidden;
+}
+
+.ke-tpl__frame span.is-fit > i,
+.ke-tpl__frame span.is-fit > b {
+    position: absolute;
+    inset: 0;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+.ke-tpl__frame span.is-fit > i {
+    background-size: cover;
+    filter: blur(3px) brightness(0.8);
+    transform: scale(1.15);
+}
+
+.ke-tpl__frame span.is-fit > b {
+    background-size: contain;
+}
+
 .ke-tpl.is-active .ke-tpl__frame span {
     border-color: var(--ke-accent-2);
 }

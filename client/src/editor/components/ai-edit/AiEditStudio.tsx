@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, CopyPlus, Download, Film, Loader2, PencilLine, Plus, Sparkles, Upload, Wand2, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
-import { formatDuration, type EditOptions, type StyleProfile } from '../../lib/ai-edit';
+import { formatDuration, type EditOptions, type LayoutMode, type StyleProfile } from '../../lib/ai-edit';
 import { useAiEditStore } from '../../stores/ai-edit-store';
 import { useMediaStore } from '../../stores/media-store';
 import { useProjectStore } from '../../stores/project-store';
@@ -9,18 +9,50 @@ import { useUiStore } from '../../stores/ui-store';
 import { CaptionSample, StyleFacts, StylePanel } from './StylePanel';
 import './ai-edit.css';
 
-const TOGGLES: { key: keyof EditOptions; label: string; hint: string }[] = [
-    { key: 'removeSilence', label: 'Cut pauses', hint: 'Jump cuts at the style’s pace' },
-    { key: 'removeFillers', label: 'Remove filler words', hint: 'um, uh, erm' },
-    { key: 'removeRetakes', label: 'Remove retakes', hint: 'Keeps the last take of repeated lines and false starts' },
-    { key: 'captions', label: 'Captions', hint: 'In the style’s font, colours and position' },
-    { key: 'hook', label: 'Hook', hint: 'Opening title, and a cold open for long videos' },
-    { key: 'zooms', label: 'Zooms', hint: 'Punch-ins on whoever is speaking' },
-    { key: 'callouts', label: 'Keyword callouts', hint: 'Pop-up text on key moments' },
-    { key: 'colorMatch', label: 'Colour match', hint: 'Grade towards the reference' },
-    { key: 'broll', label: 'B-roll', hint: 'Stock cutaways when you mention something visual' },
-    { key: 'sfx', label: 'Sound effects', hint: 'Whooshes, pops and hits on cuts, titles and B-roll' },
+type ToggleKey = { [K in keyof EditOptions]: EditOptions[K] extends boolean ? K : never }[keyof EditOptions];
+
+/** Edit options in groups, so the list reads as what happens to the footage. */
+const TOGGLE_GROUPS: { title: string; items: { key: ToggleKey; label: string; hint: string }[] }[] = [
+    {
+        title: 'Cutting',
+        items: [
+            { key: 'removeSilence', label: 'Cut pauses', hint: 'Jump cuts at the style’s pace' },
+            { key: 'removeFillers', label: 'Remove filler words', hint: 'um, uh, erm' },
+            { key: 'removeRetakes', label: 'Remove retakes', hint: 'Keeps the last take of repeated lines' },
+        ],
+    },
+    {
+        title: 'Look and motion',
+        items: [
+            { key: 'zooms', label: 'Zooms', hint: 'Punch-ins on whoever is speaking' },
+            { key: 'transitions', label: 'Transitions', hint: 'The style’s dissolves, dips and whips at jumps' },
+            { key: 'colorMatch', label: 'Colour match', hint: 'Grade towards the reference' },
+        ],
+    },
+    {
+        title: 'Text',
+        items: [
+            { key: 'captions', label: 'Captions', hint: 'In the style’s font, colours and position' },
+            { key: 'hook', label: 'Hook', hint: 'Opening title and cold open' },
+            { key: 'callouts', label: 'Keyword callouts', hint: 'Pop-up text on key moments' },
+        ],
+    },
+    {
+        title: 'Extras',
+        items: [
+            { key: 'broll', label: 'B-roll', hint: 'Stock cutaways for things you mention' },
+            { key: 'sfx', label: 'Sound effects', hint: 'Whooshes, pops and hits' },
+        ],
+    },
 ];
+
+const LAYOUT_LABELS: Record<LayoutMode, string> = { auto: 'Auto', track: 'Follow face', split: 'Split speakers', fit: 'Full frame' };
+const LAYOUT_HINTS: Record<LayoutMode, string> = {
+    auto: 'Split screen when two people are on screen, otherwise follow the face',
+    track: 'One crop that follows whoever is talking',
+    split: 'Two people stacked top and bottom (vertical edits of wide footage)',
+    fit: 'The whole shot over a blurred copy of itself',
+};
 
 function Toggle({ on, onChange, label, hint }: { on: boolean; onChange: (v: boolean) => void; label: string; hint: string }) {
     return (
@@ -265,9 +297,27 @@ export function AiEditStudio() {
                             {options.mode === 'highlights' ? (
                                 <input className="ke-input" value={options.focus} onChange={(e) => setOptions({ focus: e.target.value })} placeholder="Optional: what the moment should be about" />
                             ) : null}
-                            <div className="aie-toggles">
-                                {TOGGLES.map((t) => (
-                                    <Toggle key={t.key} on={!!options[t.key]} onChange={(v) => setOptions({ [t.key]: v } as Partial<EditOptions>)} label={t.label} hint={t.hint} />
+                            <div className="aie-options__row">
+                                <span>Layout</span>
+                                <div className="ke-seg ke-seg--text">
+                                    <button className={options.layout === 'style' ? 'is-active' : ''} onClick={() => setOptions({ layout: 'style' })} title="Use the layout the style was learned with">
+                                        Style ({LAYOUT_LABELS[style?.layout?.mode || 'track']})
+                                    </button>
+                                    {(Object.keys(LAYOUT_LABELS) as LayoutMode[]).map((m) => (
+                                        <button key={m} className={options.layout === m ? 'is-active' : ''} onClick={() => setOptions({ layout: m })} title={LAYOUT_HINTS[m]}>
+                                            {LAYOUT_LABELS[m]}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <div className="aie-groups">
+                                {TOGGLE_GROUPS.map((g) => (
+                                    <fieldset key={g.title} className="aie-group">
+                                        <legend>{g.title}</legend>
+                                        {g.items.map((t) => (
+                                            <Toggle key={t.key} on={!!options[t.key]} onChange={(v) => setOptions({ [t.key]: v } as Partial<EditOptions>)} label={t.label} hint={t.hint} />
+                                        ))}
+                                    </fieldset>
                                 ))}
                             </div>
                         </div>
@@ -313,6 +363,9 @@ export function AiEditStudio() {
                                     {plan.summary.retakes ? <li>{plan.summary.retakes} retake{plan.summary.retakes === 1 ? '' : 's'} and false start{plan.summary.retakes === 1 ? '' : 's'} removed ({formatDuration(plan.summary.retakeSec || 0)})</li> : null}
                                     {plan.broll?.length ? <li>{plan.broll.length} B-roll cutaway{plan.broll.length === 1 ? '' : 's'}: {[...new Set(plan.broll.map((b) => b.query))].slice(0, 4).join(', ')}</li> : null}
                                     {plan.sfx?.cues.length ? <li>{plan.sfx.cues.length} sound effects</li> : null}
+                                    {plan.summary.transitions ? <li>{plan.summary.transitions} transition{plan.summary.transitions === 1 ? '' : 's'} at jumps</li> : null}
+                                    {plan.summary.split ? <li>Split screen on {plan.summary.split} shot{plan.summary.split === 1 ? '' : 's'} with two people</li> : null}
+                                    {plan.summary.fit ? <li>Full-frame layout over a blurred background</li> : null}
                                     {plan.notes?.map((n) => (
                                         <li key={n} className="aie-result__note">{n}</li>
                                     ))}
@@ -329,7 +382,7 @@ export function AiEditStudio() {
                                         Start over
                                     </button>
                                 </div>
-                                <p className="ke-note">Applying replaces the main track, caption tracks and the AI B-roll and sound-effect tracks; your other tracks stay. Undo with Ctrl+Z.</p>
+                                <p className="ke-note">Applying replaces the main track, caption tracks and the AI B-roll, layout and sound-effect tracks; your other tracks stay. Undo with Ctrl+Z.</p>
                             </div>
                         ) : (
                             <button

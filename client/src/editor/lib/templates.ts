@@ -20,6 +20,7 @@ import { CREATOR_TEMPLATES } from './creator-templates';
 import { arrangeClips } from './arrange-clips';
 import { buildRecipe } from './recipe-plan';
 import { generateId } from './time';
+import { cutTransition } from './cut-transitions';
 import type { MediaItem, TimelineTrack } from '../types';
 
 export type CutStrategy = 'highlights' | 'longest-speech' | 'even' | 'tidy';
@@ -52,7 +53,14 @@ export interface AutoCutTemplate {
     transition?: ClipTransition | null;
     recipe?: RecipeShot[];
     category?: 'gym' | 'lifestyle' | 'vlog';
+    /**
+     * Wide (landscape) footage in a vertical template: crop to fill the frame (default), or show the
+     * whole shot over a blurred copy, which keeps everyone in a two-person podcast visible.
+     */
+    wide?: WideFootage;
 }
+
+export type WideFootage = 'crop' | 'fit';
 
 export interface TemplateMusic {
     genre: string;
@@ -92,8 +100,9 @@ export const TEMPLATES: AutoCutTemplate[] = [
     {
         id: 'podcast-clip',
         name: 'Podcast clip',
-        description: 'One continuous talking segment, reframed vertical with a slow push-in and clean captions.',
+        description: 'One continuous talking segment in vertical with clean captions. Wide footage shows every speaker over a blurred background.',
         ratio: '9:16',
+        wide: 'fit',
         targetSeconds: 45,
         strategy: 'longest-speech',
         clipSeconds: [20, 60],
@@ -218,6 +227,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         name: 'Customer testimonial',
         description: 'One honest answer in a warm film look with a soft vignette, name tag and a call to action.',
         ratio: '9:16',
+        wide: 'fit',
         targetSeconds: 40,
         strategy: 'longest-speech',
         clipSeconds: [20, 45],
@@ -387,6 +397,15 @@ function chooseSegments(
     return { segments: evenSegments(duration, count, len), usedAi: false };
 }
 
+/** Whether wide footage is cropped or shown whole in this template's frame. */
+export function wideLayout(template: Pick<AutoCutTemplate, 'wide' | 'recipe'>, media: { width?: number; height?: number }, canvas: { width: number; height: number }, choice?: WideFootage): WideFootage {
+    if (template.recipe) return 'crop';
+    const wideSource = (media.width || 0) > (media.height || 0) * 1.15;
+    const tallCanvas = canvas.height > canvas.width * 1.1;
+    if (!wideSource || !tallCanvas) return 'crop';
+    return choice || template.wide || 'crop';
+}
+
 function framingFor(template: AutoCutTemplate, index: number, base: number): ClipTransform {
     const t: ClipTransform = { ...DEFAULT_TRANSFORM, scale: base };
     switch (template.framing) {
@@ -411,6 +430,8 @@ export interface ApplyOptions {
     /** Music choice: undefined keeps the template default, null means no music. */
     music?: Pick<TemplateMusic, 'genre' | 'vocals'> | null;
     allowAi: boolean;
+    /** Wide footage in a vertical template; undefined uses the template's choice. */
+    wide?: WideFootage;
     onStage?: (stage: string, progress: number) => void;
     signal?: AbortSignal;
 }
@@ -457,19 +478,36 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
     const recipe = template.recipe ? buildRecipe(template, sources, opts, opts.pace) : null;
     const { segments, usedAi } = recipe ? { segments: [], usedAi: false } : chooseSegments(template, media.duration, analysis);
     const base = template.fill ? fillScale(media.width || 0, media.height || 0, canvas.width, canvas.height) : 1;
+    const fit = !recipe && wideLayout(template, media, canvas, opts.wide) === 'fit';
     let cursor = 0;
     const mainElements: MediaElement[] = recipe?.main || segments.map((seg, i) => {
+        const prev = segments[i - 1];
         const el: MediaElement = {
             id: generateId('clip'), type: 'media', mediaId, name: seg.label || `Cut ${i + 1}`,
             duration: media.duration, startTime: cursor, trimStart: seg.start, trimEnd: Math.max(0, media.duration - seg.end),
             volume: 1, speed: 1, filter: LOOK_NAMES[template.filter] ? 'none' : template.filter,
-            color: templateColor(template), effects: template.effects,
-            transitionIn: i > 0 && template.transition ? template.transition : null,
-            transform: framingFor(template, i, base),
+            color: templateColor(template),
+            // Fit: this piece is the blurred backdrop; the whole shot sits on the layout track above.
+            effects: fit ? [...(template.effects || []), { type: 'blur', amount: 0.7, enabled: true }] : template.effects,
+            // Dissolves only where the cut skips real time; never under a fit layout (its top copy cuts hard).
+            transitionIn: i > 0 && !fit ? cutTransition(template.transition, { prevLength: prev.end - prev.start, nextLength: seg.end - seg.start, gap: seg.start - prev.end }) : null,
+            transform: fit ? { ...DEFAULT_TRANSFORM, scale: fillScale(media.width || 0, media.height || 0, canvas.width, canvas.height) } : framingFor(template, i, base),
         };
         cursor += seg.end - seg.start;
         return el;
     });
+    const layoutElements: MediaElement[] = fit
+        ? mainElements.map((el, i) => ({
+              ...el,
+              id: generateId('lay'),
+              name: `Template: full shot ${i + 1}`,
+              volume: 0,
+              muted: true,
+              effects: undefined,
+              transitionIn: null,
+              transform: { ...framingFor({ ...template, framing: template.framing === 'punch' ? 'punch' : 'none' }, i, 1), animation: 'none' },
+          }))
+        : [];
     if (!mainElements.length) throw new Error('The clip is too short for this template.');
     const total = recipe?.duration ?? cursor;
 
@@ -505,6 +543,7 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
     for (const source of sources) if (!useMediaStore.getState().getItem(source.id)) throw new Error('A source was removed while preparing this template.');
     if (musicItem && music) mainElements.forEach((el) => { el.volume = music.originalVolume; });
     const extraTracks: TimelineTrack[] = [...(recipe?.tracks || [])];
+    if (layoutElements.length) extraTracks.push({ id: generateId('track'), name: 'Template layout', type: 'media', elements: layoutElements });
     if (musicItem && music) extraTracks.push({ id: generateId('track'), name: 'Template music', type: 'audio', elements: [{
         id: generateId('clip'), type: 'media', mediaId: musicItem.id, name: `${TEMPLATE_MUSIC}${downloaded?.title || musicItem.name}`,
         duration: musicItem.duration, startTime: 0, trimStart: 0, trimEnd: Math.max(0, musicItem.duration - total),
@@ -542,6 +581,7 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
     usePlaybackStore.getState().seek(0);
     report('Done', 100);
     const parts = [`${template.name}: ${mainElements.length} cuts, ${Math.round(total)}s`];
+    if (fit) parts.push('whole shot over a blurred background');
     if (captionCount) parts.push(`${captionCount} captions`);
     if (!recipe && !usedAi && template.strategy !== 'even') parts.push(analysisError ? `fallback cuts (AI analysis failed: ${analysisError})` : 'fallback cuts (AI analysis needs a paid plan)');
     return `${parts.join(', ')}.${musicNote} Ctrl+Z restores the previous edit and canvas.`;

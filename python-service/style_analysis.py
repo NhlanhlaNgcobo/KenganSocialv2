@@ -264,6 +264,8 @@ def analyze_reference(path: Path, scene_boundaries: List[float]) -> Dict[str, An
     face_heights: List[float] = []
     face_x: List[float] = []
     zoom_frames = 0
+    stacked_frames = 0  # two faces one above the other: a split-screen layout
+    fit_frames = 0  # picture in a band with blurred or black bars above and below
     pairs = 0
     punch_ins = 0
     motion: List[float] = []
@@ -290,6 +292,12 @@ def analyze_reference(path: Path, scene_boundaries: List[float]) -> Dict[str, An
             })
 
         faces = detect_faces(img, gray)
+        if len(faces) >= 2:
+            ys = sorted((f[1] + f[3] / 2) / H for f in faces)
+            if ys[0] < 0.45 and ys[-1] > 0.55 and H > W:
+                stacked_frames += 1
+        if is_fit_frame(gray):
+            fit_frames += 1
         if faces:
             faces_seen += 1
             fx, fy, fw, fh, _ = max(faces, key=lambda f: f[2] * f[3])
@@ -338,8 +346,111 @@ def analyze_reference(path: Path, scene_boundaries: List[float]) -> Dict[str, An
             "medianX": round(float(np.median(face_x)), 3) if face_x else None,
         },
         "hook": {"textOverlay": hook_text},
+        "layout": {
+            "stackedShare": round(stacked_frames / max(1, total), 3),
+            "fitShare": round(fit_frames / max(1, total), 3),
+        },
+        "transitions": classify_transitions(path, cuts, info),
         "keyframes": [k for k in (keyframe(img) for img in picks) if k],
     }
+
+
+def is_fit_frame(gray: np.ndarray) -> bool:
+    """A landscape picture in a vertical frame: flat (blurred or black) bands above and below a detailed middle."""
+    H, W = gray.shape[:2]
+    if H <= W * 1.2:
+        return False
+    band = int(H * 0.16)
+    top, mid, bottom = gray[:band], gray[int(H * 0.38):int(H * 0.62)], gray[H - band:]
+    detail = lambda g: float(cv2.Laplacian(g, cv2.CV_32F).var())
+    mid_detail = detail(mid)
+    if mid_detail < 40:
+        return False
+    return detail(top) < mid_detail * 0.12 and detail(bottom) < mid_detail * 0.12
+
+
+# ---------------------------------------------------------------------------
+# Transitions
+# ---------------------------------------------------------------------------
+
+TRANSITION_FPS = 24
+TRANSITION_WINDOW = 0.5  # seconds either side of a detected cut
+MAX_TRANSITION_CHECKS = 40
+
+
+def window_frames(path: Path, start: float, length: float, info: Dict[str, Any], width: int = 128) -> List[np.ndarray]:
+    src_w, src_h = info["width"] or 16, info["height"] or 9
+    height = max(2, int(round(width * src_h / src_w / 2)) * 2)
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{length:.3f}", "-i", str(path),
+        "-vf", f"fps={TRANSITION_FPS},scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+    ]
+    try:
+        out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+    except Exception:
+        return []
+    size = width * height
+    return [np.frombuffer(out[i:i + size], dtype=np.uint8).reshape(height, width).astype(np.float32) / 255.0 for i in range(0, len(out) - size + 1, size)]
+
+
+def classify_cut(frames: List[np.ndarray]) -> Optional[Tuple[str, float]]:
+    """What happens across one cut: 'cut', 'dissolve', 'black', 'white', 'flash' or 'whip', and its length in seconds."""
+    if len(frames) < 6:
+        return None
+    luma = np.array([f.mean() for f in frames])
+    diffs = np.array([float(np.abs(frames[i] - frames[i - 1]).mean()) for i in range(1, len(frames))])
+    edge = max(1, len(frames) // 5)
+    ends = np.concatenate([luma[:edge], luma[-edge:]])
+    mid = luma[edge:-edge] if len(luma) > 2 * edge else luma
+    # Dips and flashes: the middle goes (near) black or white while both shots are not.
+    if mid.min() < 0.06 and ends.min() > 0.12:
+        dark = int((luma < 0.08).sum())
+        return "black", round(max(dark, 2) / TRANSITION_FPS, 2)
+    if mid.max() > 0.85 and mid.max() - ends.max() > 0.15:
+        bright = int((luma > 0.8).sum())
+        return ("flash" if bright <= 3 else "white"), round(max(bright, 2) / TRANSITION_FPS, 2)
+    first, last = frames[0], frames[-1]
+    total = float(np.abs(last - first).mean())
+    if total < 0.04:
+        return None  # same picture on both sides: a missed or soft scene boundary
+    # Progress from the outgoing shot to the incoming one, frame by frame: a cut gets there in one
+    # frame, a dissolve or whip over several.
+    to_a = np.array([float(np.abs(f - first).mean()) for f in frames])
+    to_b = np.array([float(np.abs(f - last).mean()) for f in frames])
+    progress = to_a / np.maximum(to_a + to_b, 1e-6)
+    begin = int(np.argmax(progress > 0.15))
+    finish = int(np.argmax(progress > 0.85))
+    span = max(0, finish - begin)
+    if span <= 2:
+        return "cut", 0.0
+    length = round(span / TRANSITION_FPS, 2)
+    # A whip pan smears the frames in the middle: detail collapses, then returns.
+    detail = np.array([float(cv2.Laplacian(f, cv2.CV_32F).var()) for f in frames])
+    around = float(np.median(np.concatenate([detail[:edge], detail[-edge:]])))
+    smear = float(detail[begin:finish + 1].min())
+    if around > 0 and smear < around * 0.3 and float(diffs[begin:finish].mean()) > 0.05:
+        return "whip", length
+    return "dissolve", length
+
+
+def classify_transitions(path: Path, cuts: List[float], info: Dict[str, Any]) -> Dict[str, Any]:
+    """How the reference moves from shot to shot, from short full-rate windows around (up to 40) cuts."""
+    counts = {"cut": 0, "dissolve": 0, "black": 0, "white": 0, "flash": 0, "whip": 0}
+    lengths: List[float] = []
+    if not cuts:
+        return {"checked": 0, "counts": counts, "medianSec": None}
+    picks = cuts if len(cuts) <= MAX_TRANSITION_CHECKS else [cuts[int(i)] for i in np.linspace(0, len(cuts) - 1, MAX_TRANSITION_CHECKS)]
+    checked = 0
+    for c in picks:
+        result = classify_cut(window_frames(path, c - TRANSITION_WINDOW, TRANSITION_WINDOW * 2, info))
+        if not result:
+            continue
+        kind, length = result
+        checked += 1
+        counts[kind] += 1
+        if kind != "cut":
+            lengths.append(length)
+    return {"checked": checked, "counts": counts, "medianSec": round(float(np.median(lengths)), 2) if lengths else None}
 
 
 # ---------------------------------------------------------------------------
