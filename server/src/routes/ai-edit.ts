@@ -15,6 +15,7 @@ import { getUploadPath } from '../services/manual-edit.service.js';
 import { jobs } from '../services/ai-edit/jobs.js';
 import { enqueueAiEdit } from '../services/jobs/ai-edit-queue';
 import { PRESETS, sanitizeProfile } from '../services/ai-edit/profile.js';
+import { SFX_KINDS } from '../services/ai-edit/enhance.js';
 import { asTemplate, cleanName, MAX_REFERENCES, MAX_TEMPLATES, newVersion, withChanges, withoutReference } from '../services/ai-edit/templates.js';
 import { COMING_SOON, aiFeature } from '../config/ai-features';
 
@@ -33,6 +34,8 @@ import { COMING_SOON, aiFeature } from '../config/ai-features';
  * Saved styles are edit templates (services/ai-edit/templates.js): one or more references combined.
  *  POST   /api/ai-edit/edits                   { sourceUploadId, styleId | presetId, options } → { jobId }
  *  GET    /api/ai-edit/jobs/:id                progress; result (styleId or plan) when completed
+ *  GET    /api/ai-edit/sfx/:kind               a sound effect (impact | whoosh | pop | riser) as WAV, made by the
+ *                                              video service with Earshot; 503 → the editor uses its built-in synth
  *
  * The footage is the editor's own upload (/api/video/manual-edit/upload). Reference videos are
  * measured and deleted; they are never stored or republished.
@@ -69,6 +72,30 @@ function publicStyle(doc: FirebaseFirestore.DocumentSnapshot) {
 }
 
 router.get('/presets', (_req, res) => res.json({ presets: PRESETS }));
+
+// Sound effects: four small files that never change for a given engine, so they're kept in memory.
+// AI_EDIT_SFX_ENGINE=builtin turns Earshot off (rollback): the editor falls back to its own synth.
+const sfxCache = new Map<string, Buffer>();
+router.get(
+    '/sfx/:kind',
+    route(async (req, res) => {
+        const kind = String(req.params.kind);
+        if (!SFX_KINDS.includes(kind)) throw fail(404, 'Unknown sound effect.');
+        if ((process.env.AI_EDIT_SFX_ENGINE || 'earshot').toLowerCase() !== 'earshot') throw fail(503, 'Sound-effect engine is off.');
+        let wav = sfxCache.get(kind);
+        if (!wav) {
+            const response = await axios
+                .get(`${PYTHON_URL}/sfx/${kind}`, { responseType: 'arraybuffer', timeout: 3 * 60 * 1000, maxContentLength: 5 * 1024 * 1024 })
+                .catch(() => {
+                    throw fail(503, 'Sound-effect engine is not available.');
+                });
+            wav = Buffer.from(response.data);
+            if (wav.subarray(0, 4).toString('ascii') !== 'RIFF') throw fail(503, 'Sound-effect engine returned an unexpected file.');
+            sfxCache.set(kind, wav);
+        }
+        res.set({ 'Content-Type': 'audio/wav', 'Cache-Control': 'private, max-age=86400' }).send(wav);
+    })
+);
 
 router.get(
     '/styles',

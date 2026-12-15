@@ -23,7 +23,7 @@ import cv2
 import firebase_admin
 import numpy as np
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from firebase_admin import credentials, firestore, storage
 from pydantic import BaseModel
@@ -35,6 +35,7 @@ from style_analysis import analyze_footage, analyze_reference
 from stabilizer import StabilizeOptions, stabilize_video
 from background_removal import model_available as bg_model_available, remove_background
 from thumbnail_picker import pick_candidates
+import sfx_render
 
 try:
     from faster_whisper import WhisperModel
@@ -1902,6 +1903,22 @@ async def youtube_transcript(req: YoutubeTranscriptRequest):
                 return fallback
             code = "YOUTUBE_BLOCKED" if YOUTUBE_BLOCK.search(message) else "TRANSCRIPT_FAILED"
             raise HTTPException(422, detail={"error": code, "message": message[:300] or "The video could not be read."})
+
+
+@app.get("/sfx/{kind}")
+async def sound_effect(kind: str):
+    """AI Edit: one sound effect (impact, whoosh, pop or riser) as a mono WAV, made with Earshot.
+    503 when the engine is off (SFX_ENGINE=builtin) or not installed: the editor then uses its own synth."""
+    if kind not in sfx_render.SFX_DESIGNS:
+        raise HTTPException(404, detail={"error": "UNKNOWN_SFX", "message": "Unknown sound effect."})
+    if not sfx_render.engine_enabled() or not sfx_render.earshot_available():
+        raise HTTPException(503, detail={"error": "SFX_ENGINE_OFF", "message": "Sound-effect engine is not available."})
+    try:
+        data = await asyncio.to_thread(sfx_render.render_sfx, kind)
+    except Exception as error:
+        log.warning("Sound effect %s failed: %s", kind, error)
+        raise HTTPException(502, detail={"error": "SFX_FAILED", "message": "The sound effect could not be made."})
+    return Response(content=data, media_type="audio/wav", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/health")

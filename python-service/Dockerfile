@@ -18,6 +18,10 @@ RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir
 COPY . .
 # Background removal model (25 MB, kept out of git): pinned revision, checksum verified.
 RUN python scripts/download_models.py
+# Pre-render the AI Edit sound effects: compiles Earshot's synthesis loops (numba keeps them on disk)
+# and fills the cache, so the first edit doesn't wait. SFX_ENGINE=builtin turns the engine off at runtime.
+ENV SFX_CACHE_DIR=/app/.sfx-cache
+RUN python -c "import sfx_render as s; [s.render_sfx(k) for k in s.SFX_DESIGNS]"
 
 EXPOSE 8000
 

@@ -405,6 +405,20 @@ async function brollElements(plan: EditPlan, projectKey: string, notes: string[]
     return out;
 }
 
+/**
+ * One file per kind: Earshot's render from the video service when it's on, otherwise the
+ * built-in synth (same timing: both put the peak where the planner expects it).
+ */
+async function sfxSource(kind: SfxKind): Promise<File> {
+    try {
+        const blob = await editorApi.soundEffect(kind);
+        if (blob.size > 44) return new File([blob], `sfx-${kind}.wav`, { type: 'audio/wav' });
+    } catch {
+        // Engine off or unreachable: fall through to the synth.
+    }
+    return sfxFile(kind);
+}
+
 /** Generates each kind of sound effect once and places it at its cues. */
 async function sfxElements(plan: EditPlan, projectKey: string, notes: string[]): Promise<MediaElement[]> {
     const cues = plan.sfx?.cues || [];
@@ -412,7 +426,7 @@ async function sfxElements(plan: EditPlan, projectKey: string, notes: string[]):
     const ids = new Map<SfxKind, string | null>();
     for (const kind of new Set(cues.map((c) => c.kind))) {
         try {
-            const [added] = await useMediaStore.getState().addFiles([sfxFile(kind)], projectKey);
+            const [added] = await useMediaStore.getState().addFiles([await sfxSource(kind)], projectKey);
             ids.set(kind, added?.id || null);
         } catch {
             ids.set(kind, null);

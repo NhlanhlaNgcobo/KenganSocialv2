@@ -30,3 +30,11 @@ python-dotenv==1.0.1
 # [default] adds yt-dlp-ejs; a JS runtime (Deno or Node) must also be installed (see Dockerfile).
 yt-dlp[default]>=2026.8.19
 youtube-transcript-api==1.2.4
+# AI Edit sound effects (sfx_render.py): Earshot, MIT, https://github.com/Leonxlnx/earshot.
+# Pinned to a reviewed commit as a GitHub archive (the image has no git; the PyPI name "earshot" is a
+# different project). Its dependencies are pinned below.
+earshot @ https://github.com/Leonxlnx/earshot/archive/7a7f7c5c70d4a763a1eca4b3666af7c77e313f97.zip
+numba==0.68.1
+llvmlite==0.50.0
+soundfile==0.14.0
+soxr==1.2.0

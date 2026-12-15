@@ -170,6 +170,13 @@ export const editorApi = {
         // Bytes, not response.blob(): see downloadRender.
         return new Blob([await response.arrayBuffer()], { type: response.headers.get('content-type') || 'video/mp4' });
     },
+
+    /** An AI Edit sound effect made by the video service (Earshot). Throws when the engine is off. */
+    async soundEffect(kind: string): Promise<Blob> {
+        const response = await apiFetch(`${API_URL}/ai-edit/sfx/${encodeURIComponent(kind)}`, { headers: await authHeaders() });
+        if (!response.ok) throw new Error(`Sound effect unavailable (${response.status})`);
+        return new Blob([await response.arrayBuffer()], { type: 'audio/wav' });
+    },
 };
 
 /** Polls `fetcher` until `isDone` returns true, the job fails, or the signal aborts. */

@@ -8,7 +8,7 @@ These are additions to AI Edit (`/api/ai-edit`, editor › AI Edit) and to edit 
 |---|---|---|
 | **Remove retakes.** A line that is restarted, repeated or abandoned is cut, and the last take is kept. | `server/src/services/ai-edit/enhance.js` `findRetakes`, `subtractRanges`; applied in `planner.js` after the pause and filler cut | `removeRetakes` |
 | **B-roll cutaways.** These are full-frame stock clips or photos at moments where something visual is mentioned, at the template's density. | `enhance.js` `brollCues` picks the moments. When AI is configured, the editorial AI pass suggests search words; otherwise the two longest content words of the sentence are used. `broll-assets.js` `resolveBroll` finds the media. | `broll` |
-| **Sound effects.** An impact on the hook, pops on callouts, and whooshes into B-roll and punch-ins. Sounds are never closer than 1.4 s apart, at the template's density. | `enhance.js` `sfxCues`; the sounds are generated in the browser by `client/src/editor/lib/sfx-synth.ts` | `sfx` |
+| **Sound effects.** An impact on the hook, pops on callouts, and whooshes into B-roll and punch-ins. Sounds are never closer than 1.4 s apart, at the template's density. | `enhance.js` `sfxCues`; the sounds are made by Earshot in the video service (`python-service/sfx_render.py`), with `client/src/editor/lib/sfx-synth.ts` as the fallback | `sfx` |
 
 **Applying an edit** (`applyEditPlan`, now async):
 - **B-roll** is downloaded through `/api/assets/file/:provider/:id`. This is the same ID-only proxy the Stock panel uses, so the server never fetches a client URL. Clips go on an **AI B-roll** track above the footage: muted, scaled to cover the frame, and starting slightly into the stock clip. Photos get a slow push-in.
@@ -143,21 +143,40 @@ Overlay clips can have `mask {x, y, w, h}`, in canvas fractions.
   - Without the key, B-roll falls back to Openverse photos with commercial-use licences.
   - If nothing is found, the edit is made without cutaways and says so.
   - Searches are cached for 10 minutes (`services/stock-search.js`, shared with the Stock panel).
-- **Sound effects** need no service, key or download.
+- **Sound effects** need no key and no network at runtime.
+  - **Source:** [Earshot](https://github.com/Leonxlnx/earshot) (MIT) renders them in the video service. It rebuilds recorded sounds in code: no model and no audio files.
+  - **Pinning:** Earshot is pinned to commit `7a7f7c5` in `python-service/requirements.txt`, installed as a GitHub archive because the image has no git and the PyPI name `earshot` is a different project.
+  - **Sound per kind:** each kind is one catalogue design and seed:
+    - impact: `slam/title`
+    - whoosh: `whoosh/airy`
+    - pop: `pop/soft`
+    - riser: `rise/air`, cut to 1.6 s
+  - **Timing:** each sound is shifted so its peak lands where the planner's cue timing expects it, the same place as the built-in synth.
+  - **Caching:**
+    - the video service caches renders on disk (`SFX_CACHE_DIR`);
+    - the API keeps the four files in memory;
+    - the Docker build pre-renders them, so the first edit doesn't wait for Earshot's one-time compile (about 30 s).
+  - **Flow:**
+    - the editor asks `GET /api/ai-edit/sfx/:kind`;
+    - the API checks the kind and the workspace's plan, then asks the video service `GET /sfx/:kind`;
+    - it passes on only WAV files.
+  - **Rollback:**
+    - set `AI_EDIT_SFX_ENGINE=builtin` on the API, or `SFX_ENGINE=builtin` on the video service;
+    - the editor then uses its built-in synth, and it does the same whenever the engine is unreachable.
 - **Rollback:** each feature can be switched off per edit with its toggle. Turning all of them off (retakes, B-roll, sound effects, transitions) and choosing Layout › Follow face produces the same plan as before. The new fields are optional in the client, so plans saved earlier still apply.
 
 ## Limits
 
 - **Restarts:** a restart with no pause and no punctuation between the takes (one run-on Whisper sentence) is not detected. Sentences split on punctuation or pauses of 0.75 s or more.
 - **B-roll** is placed by rule: spacing, never in the first 3.5 s, and never over the hook or a callout. It does not look at what is on screen.
-- **Sound effects** use four built-in sounds: impact, whoosh, pop and riser. The riser is available to the editor, but the planner doesn't place it yet.
+- **Sound effects** use four sounds: impact, whoosh, pop and riser. The riser is available to the editor, but the planner doesn't place it yet.
 
 ## Repos reviewed and licence decisions
 
 | Repo | Licence | Decision |
 |---|---|---|
 | matt-j-penny `rough-cut`, `free-b-roll`, `storyboard`, `motion-graphics` | none published | Ideas only. The retake rules and the B-roll flow were reimplemented from scratch; no code or text was copied. |
-| Leonxlnx/earshot (text-to-SFX, CPU) | MIT | Not installed: installing it needs approval. The built-in synth stands in for it, and Earshot can be added later as a higher-quality sound source. |
+| Leonxlnx/earshot (text-to-SFX, CPU) | MIT | Installed (approved 2026-12-15), pinned to commit `7a7f7c5`. It is the sound-effect source; the built-in synth is the fallback. |
 | HyperFrames | Apache-2.0 (reverse-any-video is a paid Pro feature) | Candidate for animated titles. Not built. |
 | ACE-Step 1.5 (music generation) | MIT | Candidate for background music. Needs a GPU host. Not built. |
 | pixelfx, three.js, Huashu Design | MIT | Candidates for overlays and motion graphics. Not built. |
@@ -173,6 +192,9 @@ Overlay clips can have `mask {x, y, w, h}`, in canvas fractions.
 
 - **Layouts and transitions:** `server/tests/security/edit-layout-transitions.test.ts`.
 - **Overlay mask render:** `server/tests/security/export-limits.test.ts`.
+- **Sound effects:**
+  - `python-service/tests/test_sfx_render.py`: peak alignment, renders and cache;
+  - `server/tests/security/ai-edit-sfx.test.ts`: kind checks, workspace access, cache, rollback flag, non-WAV answers.
 - **Transition classifier:** `python-service/tests/test_style_transitions.py` (cut, dissolve, dip to black or white, whip, fit frames).
 - **Other enhancements:** the file below.
 
