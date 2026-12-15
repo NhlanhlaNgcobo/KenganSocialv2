@@ -75,6 +75,9 @@ test('edit plan approval: drops, trims, rewrites and framing are applied; everyt
 
     assert.throws(() => applyApproval(plan, { clips: [{ id: 'clip_9' }] }, opts), /not in this plan/);
     assert.throws(() => applyApproval(plan, { clips: [{ id: 'clip_1', start: 30, end: 31 }] }, opts), /at least 3 seconds/);
+    // Empty values are not numbers: the planned cut stays (they used to become 0).
+    const blank = applyApproval(plan, { clips: [{ id: 'clip_2', start: null, end: '' }, { id: 'clip_1', start: ' ', end: '45' }] }, opts);
+    assert.deepEqual(blank.clips.map((c: any) => [c.id, c.start, c.end]), [['clip_1', 30, 50], ['clip_2', 100, 125]]);
     assert.throws(() => applyApproval(plan, { clips: [{ id: 'clip_1', start: 0, end: 120 }] }, opts), /at most 45 seconds/);
     assert.throws(() => applyApproval(plan, { clips: [{ id: 'clip_1', keep: false }, { id: 'clip_2', keep: false }] }, opts), /Keep at least one/);
     assert.throws(() => applyApproval(null, {}, opts), /no plan/);

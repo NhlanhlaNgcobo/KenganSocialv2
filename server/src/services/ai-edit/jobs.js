@@ -9,6 +9,8 @@ import { planEdit } from './planner.js';
 import { resolveBroll } from './broll-assets.js';
 import { enrichProfile, profileFromMetrics, sanitizeProfile } from './profile.js';
 import { cleanName, newTemplate, referenceFrom, withReference } from './templates.js';
+import { uploadFile } from '../storage.service.js';
+import { clipOptions, combinePlans } from './vlog.js';
 import { aiFeature } from '../../config/ai-features.ts';
 import path from 'path';
 
@@ -57,6 +59,22 @@ export function removeReference(videoPath, outputDir) {
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
     fs.rm(videoPath, { force: true }, () => {});
     return true;
+}
+
+/**
+ * A reference's keyframe thumbnail (a JPEG data URL) stored as a file, keeping only its link: a
+ * template holds up to 10 references, and inline thumbnails could push it past Firestore's 1 MiB
+ * document limit. No thumbnail rather than an inline one if the upload fails.
+ */
+async function storedThumbnail(dataUrl, workspaceId) {
+    const match = /^data:image\/jpeg;base64,(.+)$/.exec(String(dataUrl || ''));
+    if (!match) return null;
+    try {
+        return await uploadFile(Buffer.from(match[1], 'base64'), `workspaces/${workspaceId}/edit_styles`, 'image/jpeg');
+    } catch (error) {
+        console.warn('[AI Edit] Reference thumbnail not stored:', error.message);
+        return null;
+    }
 }
 
 async function stage(ref, stageName, progress, extra = {}) {
@@ -118,7 +136,8 @@ export async function runStyleJob(ref, ctx) {
             // The AI fills in what pixels can't tell (caption case, hook type) only when style learning
             // AI is switched on; the measurements alone make a complete template.
             const named = aiFeature('styleLearning') ? await enrichProfile(measured, { keyframes, transcript: opening, title: source.title || '' }) : measured;
-            const reference = referenceFrom(sanitizeProfile({ ...named, source }), { id: ref.id, source, thumbnail: keyframes[1] || keyframes[0] || null });
+            const thumbnail = await storedThumbnail(keyframes[1] || keyframes[0] || null, workspaceId);
+            const reference = referenceFrom(sanitizeProfile({ ...named, source }), { id: ref.id, source, thumbnail });
 
             const templates = db().collection('workspaces').doc(workspaceId).collection('edit_styles');
             const styleRef = ctx.templateId ? templates.doc(ctx.templateId) : templates.doc(ref.id);
@@ -153,40 +172,52 @@ export async function runStyleJob(ref, ctx) {
  */
 export async function runEditJob(ref, ctx) {
     const stop = heartbeat(ref);
-    {
-        const { videoPath, profile, options, workspaceId, plan } = ctx;
-        try {
-            await stage(ref, 'Transcribing your footage', 8);
+    const { profile, options, workspaceId, plan } = ctx;
+    // One clip, or a vlog: several clips edited one by one and joined (services/ai-edit/vlog.js).
+    const videoPaths = Array.isArray(ctx.videoPaths) && ctx.videoPaths.length ? ctx.videoPaths : [ctx.videoPath];
+    const durations = Array.isArray(ctx.durations) ? ctx.durations : videoPaths.map(() => 1);
+    const many = videoPaths.length > 1;
+    try {
+        const trendContext = await recentTrendContext(workspaceId);
+        const plans = [];
+        for (const [i, videoPath] of videoPaths.entries()) {
+            // Progress spread over the clips: each one is transcribed, analysed, then planned.
+            const span = 90 / videoPaths.length;
+            const at = (f) => Math.round(5 + i * span + f * span);
+            const label = many ? ` (clip ${i + 1} of ${videoPaths.length})` : '';
+            await stage(ref, `Transcribing your footage${label}`, at(0.05));
             let words = [];
             try {
-                words = await transcribe(videoPath, `aiedit_${ref.id}`, workspaceId, plan);
+                words = await transcribe(videoPath, `aiedit_${ref.id}${many ? `_${i}` : ''}`, workspaceId, plan);
             } catch (error) {
                 // Music-only or silent footage still gets framing, grade and titles.
                 console.warn('[AI Edit] Footage transcription unavailable:', error.message);
             }
 
-            await stage(ref, 'Finding faces and speakers', 45, { words: words.length });
+            await stage(ref, `Finding faces and speakers${label}`, at(0.45), { words: words.length });
             const { data: footage } = await axios
                 .post(`${PYTHON_URL}/process/analyze-footage`, { videoPath }, { timeout: 60 * 60 * 1000 })
                 .catch((e) => {
-                    throw pythonError(e, 'Footage analysis');
+                    throw pythonError(e, many ? `Footage analysis of clip ${i + 1}` : 'Footage analysis');
                 });
 
-            await stage(ref, 'Editing: cuts, zooms, captions and titles', 75);
-            const editPlan = await planEdit({ words, footage, profile, options, trendContext: await recentTrendContext(workspaceId) });
-            if (editPlan.broll?.length) {
-                await stage(ref, 'Finding B-roll footage', 90);
-                const found = await resolveBroll(editPlan.broll, { ratio: editPlan.ratio });
-                editPlan.broll = found.cues;
-                editPlan.summary.broll = found.cues.length;
-                if (found.note) editPlan.notes = [...(editPlan.notes || []), found.note];
-            }
-            await ref.update({ status: 'completed', stage: 'Done', progress: 100, plan: editPlan, updatedAt: now() });
-        } catch (error) {
-            console.error(`[AI Edit] Edit job ${ref.id} failed:`, error.message);
-            throw error;
-        } finally {
-            stop();
+            await stage(ref, `Editing: cuts, zooms, captions and titles${label}`, at(0.75));
+            plans.push(await planEdit({ words, footage, profile, options: many ? clipOptions(options, i, durations) : options, trendContext }));
         }
+        const editPlan = many ? combinePlans(plans) : plans[0];
+        // Stock footage for the B-roll cues, once for the whole edit (no clip repeats across a vlog).
+        if (editPlan.broll?.length) {
+            await stage(ref, 'Finding B-roll footage', 95);
+            const found = await resolveBroll(editPlan.broll, { ratio: editPlan.ratio });
+            editPlan.broll = found.cues;
+            editPlan.summary.broll = found.cues.length;
+            if (found.note) editPlan.notes = [...(editPlan.notes || []), found.note];
+        }
+        await ref.update({ status: 'completed', stage: 'Done', progress: 100, plan: editPlan, updatedAt: now() });
+    } catch (error) {
+        console.error(`[AI Edit] Edit job ${ref.id} failed:`, error.message);
+        throw error;
+    } finally {
+        stop();
     }
 }

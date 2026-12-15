@@ -14,7 +14,7 @@ const RENDER_DIR = path.join(os.tmpdir(), 'kengan-renders');
 const ITEM_DIRS = ['kengan-renders', 'kengan-resumable', 'kengan-upload-registry'];
 const MULTER_NAME = /^[0-9a-f]{32}$/;
 
-function retentionMs() {
+export function retentionMs() {
     const hours = Number(process.env.TEMP_RETENTION_HOURS);
     return (Number.isFinite(hours) && hours > 0 ? hours : 72) * 3600 * 1000;
 }

@@ -29,7 +29,7 @@ import { uploadLocalFile } from '../storage.service.js';
 import { betaPlatformMessage, betaPublishAllowed } from '../../config/beta-features.js';
 import { schedulePostJob } from '../../queues/postQueue';
 import { pickSourceVideos, sourceVideos, type SourceVideo } from './youtube-discovery';
-import { writeShortCopy } from './copy';
+import { finderCopy, writeShortCopy } from './copy';
 import { nextSlots } from './slots';
 import { sectionsFor } from './sections';
 import { DEFAULT_CONFIG, type AutopilotConfig } from './config';
@@ -282,9 +282,11 @@ export async function runAutopilot(workspaceId: string, { manual = false, video:
         const slots = config.approvalRequired ? [] : nextSlots({ count: keep.length, times: config.postTimes, timeZone: config.timeZone, taken: await takenSlots(workspaceId) });
         let made = 0;
         for (const [i, clip] of keep.entries()) {
+            // AI copy only within the allowance; past it, the finder's copy (no AI call at all).
+            // If the AI call fails and the finder's copy is used, the credit goes back.
             const ai = await consumeUsage(workspaceId, plan, 'aiCalls');
-            const copy = ai.ok ? await writeShortCopy(clip, { niche: config.keywords.join(', '), credit }) : await writeShortCopy({ ...clip, transcript: '' }, { credit }).catch(() => null);
-            if (!copy) continue;
+            const copy = ai.ok ? await writeShortCopy(clip, { niche: config.keywords.join(', '), credit }) : finderCopy(clip, credit);
+            if (ai.ok && copy.source === 'finder') await refundUsage(workspaceId, plan, 'aiCalls');
             const mediaUrl = await uploadLocalFile(clip.outputPath, `workspaces/${workspaceId}/autopilot`, 'video/mp4');
             const id = uuidv4();
             await items().doc(id).set({

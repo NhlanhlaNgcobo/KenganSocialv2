@@ -1,6 +1,6 @@
 import { CANVAS_SIZES, DEFAULT_TEXT } from '../constants';
 import type { MediaElement, MediaItem, TextElement, TimelineTrack } from '../types';
-import type { AutoCutTemplate } from './templates';
+import { templateTransition, type AutoCutTemplate } from './templates';
 import { generateId } from './time';
 import { DEFAULT_TRANSFORM, fillScale } from './transform';
 import { colorFromLegacy } from './grade';
@@ -38,7 +38,8 @@ export function buildRecipe(template: AutoCutTemplate, sources: MediaItem[], tex
             id: generateId('clip'), type: 'media', mediaId: source.id, name: shot.label,
             duration: sourceDuration, startTime: cursor, trimStart: start, trimEnd: Math.max(0, sourceDuration - start - length * speed),
             speed, volume: 1, filter: 'none', color, effects: shot.effects || template.effects,
-            transitionIn: i > 0 ? shot.transition || null : null,
+            // A shot's own accent first; every other cut gets the template's (rotating) transition.
+            transitionIn: i > 0 ? shot.transition || templateTransition(template, i) : null,
             transform: { ...DEFAULT_TRANSFORM, scale: split ? 0.5 : base * (template.framing === 'punch' && i % 2 ? 1.1 : 1),
                 x: split ? -canvas.width * 0.25 : 0,
                 animation: !split && ['kenburns', 'slow-zoom'].includes(template.framing) ? (i % 2 && template.framing === 'kenburns' ? 'zoom-out' : 'zoom-in') : 'none',

@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, CopyPlus, Download, Film, Loader2, PencilLine, Plus, Sparkles, Upload, Wand2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, CopyPlus, Download, Film, Loader2, PencilLine, Plus, Sparkles, Wand2, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { formatDuration, type EditOptions, type LayoutMode, type StyleProfile } from '../../lib/ai-edit';
 import { useAiEditStore } from '../../stores/ai-edit-store';
 import { useMediaStore } from '../../stores/media-store';
-import { useProjectStore } from '../../stores/project-store';
 import { useUiStore } from '../../stores/ui-store';
 import { CaptionSample, StyleFacts, StylePanel } from './StylePanel';
+import { VlogClips } from './VlogClips';
 import './ai-edit.css';
 
 type ToggleKey = { [K in keyof EditOptions]: EditOptions[K] extends boolean ? K : never }[keyof EditOptions];
@@ -136,11 +136,10 @@ function TemplateReferences({ style }: { style: StyleProfile }) {
 export function AiEditStudio() {
     const { plan: userPlan } = useAuth();
     const store = useAiEditStore();
-    const { open, close, presets, styles, selectedId, footageId, setFootage, options, setOptions, edit, runEdit, cancelEdit, plan, apply, reset, updateStyle } = store;
+    const { open, close, presets, styles, selectedId, footageId, extraFootageIds, finish, options, setOptions, edit, runEdit, cancelEdit, plan, apply, reset, updateStyle } = store;
     const items = useMediaStore((s) => s.items);
     const notify = useUiStore((s) => s.notify);
     const setExportOpen = useUiStore((s) => s.setExportOpen);
-    const fileInput = useRef<HTMLInputElement>(null);
     const [renaming, setRenaming] = useState<string | null>(null);
     const [applying, setApplying] = useState(false);
 
@@ -158,13 +157,7 @@ export function AiEditStudio() {
     const videos = items.filter((i) => i.type === 'video');
     const footage = videos.find((v) => v.id === footageId) || null;
     const locked = userPlan === 'starter';
-
-    const addFootage = async (file: File) => {
-        const key = useProjectStore.getState().projectKey;
-        if (!key) return;
-        const [item] = await useMediaStore.getState().addFiles([file], key);
-        if (item) setFootage(item.id);
-    };
+    const clipCount = footage ? 1 + extraFootageIds.filter((id) => id !== footageId).length : 0;
 
     const openInEditor = async (thenExport = false) => {
         if (applying) return;
@@ -245,23 +238,10 @@ export function AiEditStudio() {
                             <span className="aie-step__n">2</span>
                             <div>
                                 <h4>Your footage</h4>
-                                <p>Raw recording, e.g. a podcast with guests or a talking-head take.</p>
+                                <p>One raw recording, or several vlog clips to cut and join into one video, with transitions and your music.</p>
                             </div>
                         </div>
-                        <div className="aie-footage">
-                            <select className="ke-select" value={footageId || ''} onChange={(e) => setFootage(e.target.value || null)}>
-                                <option value="">{videos.length ? 'Choose a video from this project' : 'No videos in this project yet'}</option>
-                                {videos.map((v) => (
-                                    <option key={v.id} value={v.id}>
-                                        {v.name} ({formatDuration(v.duration)})
-                                    </option>
-                                ))}
-                            </select>
-                            <input ref={fileInput} type="file" accept="video/*" hidden onChange={(e) => e.target.files?.[0] && addFootage(e.target.files[0])} />
-                            <button className="ke-btn" onClick={() => fileInput.current?.click()}>
-                                <Upload size={14} /> From device
-                            </button>
-                        </div>
+                        <VlogClips />
 
                         <div className="aie-options">
                             <div className="aie-options__row">
@@ -354,6 +334,14 @@ export function AiEditStudio() {
                                 </div>
                                 <ul>
                                     <li>{plan.summary.cuts} cuts, {formatDuration(plan.summary.removedSec)} of pauses and filler removed</li>
+                                    {plan.summary.clips && plan.summary.clips > 1 ? (
+                                        <li>
+                                            {plan.summary.clips} clips joined{finish.transition !== 'none' ? ' with transitions' : ''}
+                                            {finish.musicId ? ', with your music' : ''}
+                                        </li>
+                                    ) : finish.musicId ? (
+                                        <li>With your music</li>
+                                    ) : null}
                                     {plan.summary.punchIns ? <li>{plan.summary.punchIns} punch-in zooms{plan.summary.speakers > 1 ? `, following ${plan.summary.speakers} speakers` : ''}</li> : null}
                                     {plan.summary.captions ? <li>{plan.summary.captions} captions</li> : null}
                                     {plan.summary.hookTitle ? <li>Hook: “{plan.summary.hookTitle}”</li> : null}
@@ -390,7 +378,7 @@ export function AiEditStudio() {
                                 disabled={locked || !style || !footage}
                                 onClick={() => runEdit().catch((e) => notify(e.message, 'error'))}
                             >
-                                <Sparkles size={15} /> {footage ? `Edit “${footage.name}” in this style` : 'Choose footage to edit'}
+                                <Sparkles size={15} /> {!footage ? 'Choose footage to edit' : clipCount > 1 ? `Edit ${clipCount} clips into one vlog` : `Edit “${footage.name}” in this style`}
                             </button>
                         )}
                         {edit.error ? <div className="ke-alert ke-alert--error">{edit.error}</div> : null}

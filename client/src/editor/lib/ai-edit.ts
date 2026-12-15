@@ -133,7 +133,13 @@ export interface EditPlan {
         transitionIn?: { type: TransitionType; duration: number };
         /** split: `overlay` frames the second person in the masked lower half; fit: `overlay` is the whole shot over the blurred piece. */
         layout?: { mode: 'split' | 'fit'; overlay: { scale: number; x: number; y: number }; mask: FrameMask | null; blur?: number };
+        /** Vlog: which clip (index into the footage list) this piece is cut from, and that clip's grade. */
+        source?: number;
+        grade?: ColorGrade | null;
     }[];
+    /** Vlog: each clip's length, and the output times where clip 2, 3, … begin. */
+    sources?: number[];
+    clipStarts?: number[];
     captions: {
         style: Partial<TextElement> & { y: number };
         highlightColor: string | null;
@@ -165,6 +171,7 @@ export interface EditPlan {
         transitions?: number;
         split?: number;
         fit?: number;
+        clips?: number;
     };
 }
 
@@ -180,6 +187,22 @@ export interface BrollAsset {
     license?: string | null;
     attribution?: string | null;
 }
+
+/** How a vlog edit is finished on the timeline: transitions between clips and a music bed. */
+export interface VlogFinish {
+    /** 'auto' varies a gentle set; 'none' is a straight cut. */
+    transition: 'auto' | 'none' | TransitionType;
+    musicId: string | null;
+    /** 0..1 */
+    musicVolume: number;
+}
+
+export const DEFAULT_VLOG_FINISH: VlogFinish = { transition: 'auto', musicId: null, musicVolume: 0.2 };
+
+/** Gentle transitions that suit vlogs; 'auto' cycles through them clip by clip. */
+export const VLOG_TRANSITIONS: TransitionType[] = ['fade', 'slideleft', 'zoomin', 'wipeleft', 'dissolve', 'smoothleft'];
+const VLOG_TRANSITION_S = 0.5;
+export const MUSIC_TRACK_NAME = 'Vlog music';
 
 export interface AiEditJob {
     id: string;
@@ -223,7 +246,7 @@ export const aiEditApi = {
     async deleteStyle(id: string): Promise<void> {
         await apiClient(`/ai-edit/styles/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
-    async startEdit(body: { sourceUploadId: string; styleId?: string; presetId?: string; options: EditOptions }): Promise<string> {
+    async startEdit(body: { sourceUploadId?: string; sourceUploadIds?: string[]; styleId?: string; presetId?: string; options: EditOptions }): Promise<string> {
         return (await apiClient('/ai-edit/edits', { method: 'POST', body })).jobId;
     },
     async job(id: string): Promise<AiEditJob> {
@@ -250,36 +273,64 @@ export async function waitForJob(id: string, onUpdate: (job: AiEditJob) => void,
  * track. One undo step; everything stays editable in the manual editor.
  * Returns notes about anything that could not be added (for example a stock clip that failed).
  */
-export async function applyEditPlan(plan: EditPlan, mediaId: string): Promise<string[]> {
-    const item = useMediaStore.getState().getItem(mediaId);
-    if (!item) throw new Error('The footage is no longer in this project. Add it again.');
+/**
+ * Puts an edit plan on the timeline in one undo step and returns notes for the user (B-roll or
+ * sound effects that could not be added).
+ * @param mediaIds the footage: one clip, or a vlog's clips in the order they were sent
+ * @param finish   vlog only: transitions where a clip starts, and a music bed
+ */
+export async function applyEditPlan(plan: EditPlan, mediaIds: string | string[], finish: VlogFinish = DEFAULT_VLOG_FINISH): Promise<string[]> {
+    const ids = Array.isArray(mediaIds) ? mediaIds : [mediaIds];
+    const missing = () => ids.some((id) => !useMediaStore.getState().getItem(id));
+    if (missing()) throw new Error('Some of the footage is no longer in this project. Add it again.');
     const projectKey = useProjectStore.getState().projectKey;
     const notes: string[] = [];
     const broll = projectKey ? await brollElements(plan, projectKey, notes) : [];
     const sfx = projectKey ? await sfxElements(plan, projectKey, notes) : [];
-    const duration = item.duration || plan.sourceDuration;
+    // The downloads above take a moment: check the footage is still here before touching the timeline.
+    if (missing()) throw new Error('Some of the footage is no longer in this project. Add it again.');
+    const items = ids.map((id) => useMediaStore.getState().getItem(id));
     useProjectStore.getState().setRatio(plan.ratio);
 
-    const main: MediaElement[] = plan.pieces.map((p) => ({
-        id: generateId('clip'),
-        type: 'media',
-        mediaId,
-        name: p.label,
-        duration,
-        startTime: p.outStart,
-        trimStart: Math.max(0, p.srcStart),
-        trimEnd: Math.max(0, duration - p.srcEnd),
-        muted: false,
-        volume: 1,
-        speed: 1,
-        filter: 'none',
-        // The quick grade becomes Lumetri settings: exact GPU preview, editable in Colour.
-        color: plan.grade ? colorFromLegacy(plan.grade) : null,
-        transform: { scale: p.transform.scale, x: p.transform.x, y: p.transform.y, rotation: 0, flipH: false, flipV: false, animation: p.transform.animation, animationAmount: p.transform.animationAmount },
-        ...(p.transitionIn ? { transitionIn: { type: p.transitionIn.type, duration: p.transitionIn.duration } } : {}),
-        // Fit layout: this piece is the blurred backdrop behind the whole shot.
-        ...(p.layout?.mode === 'fit' ? { effects: [{ type: 'blur' as const, amount: p.layout.blur ?? 0.7, enabled: true }] } : {}),
-    }));
+    const clipStarts = new Set(plan.clipStarts || []);
+    let joins = 0;
+    const main: MediaElement[] = plan.pieces.map((p, i) => {
+        const source = Math.min(ids.length - 1, Math.max(0, p.source ?? 0));
+        const duration = items[source]!.duration || plan.sources?.[source] || plan.sourceDuration;
+        const grade = p.grade !== undefined ? p.grade : plan.grade;
+        // Where the next clip of a vlog starts: the vlog's transition. Inside a clip: the planner's
+        // own transition for that cut (from the template), if any.
+        const startsClip = i > 0 && source !== (plan.pieces[i - 1].source ?? 0) && clipStarts.has(p.outStart);
+        let transitionIn: MediaElement['transitionIn'] = p.transitionIn ? { type: p.transitionIn.type, duration: p.transitionIn.duration } : null;
+        if (startsClip) {
+            transitionIn = null;
+            if (finish.transition !== 'none') {
+                const type = finish.transition === 'auto' ? VLOG_TRANSITIONS[joins % VLOG_TRANSITIONS.length] : finish.transition;
+                transitionIn = { type, duration: VLOG_TRANSITION_S };
+            }
+            joins += 1;
+        }
+        return {
+            id: generateId('clip'),
+            type: 'media',
+            mediaId: ids[source],
+            name: p.label,
+            duration,
+            startTime: p.outStart,
+            trimStart: Math.max(0, p.srcStart),
+            trimEnd: Math.max(0, duration - p.srcEnd),
+            muted: false,
+            volume: 1,
+            speed: 1,
+            filter: 'none',
+            // The quick grade becomes Lumetri settings: exact GPU preview, editable in Colour.
+            color: grade ? colorFromLegacy(grade) : null,
+            transform: { scale: p.transform.scale, x: p.transform.x, y: p.transform.y, rotation: 0, flipH: false, flipV: false, animation: p.transform.animation, animationAmount: p.transform.animationAmount },
+            transitionIn,
+            // Fit layout: this piece is the blurred backdrop behind the whole shot.
+            ...(p.layout?.mode === 'fit' ? { effects: [{ type: 'blur' as const, amount: p.layout.blur ?? 0.7, enabled: true }] } : {}),
+        };
+    });
 
     // Split screens and fit layouts: a second copy of the piece on an overlay track, muted (the
     // main track carries the sound); split copies show only in the lower half.
@@ -343,6 +394,7 @@ export async function applyEditPlan(plan: EditPlan, mediaId: string): Promise<st
             { name: 'AI B-roll', type: 'media', elements: broll },
             { name: 'AI layout', type: 'media', elements: layout },
             { name: 'AI sound effects', type: 'audio', elements: sfx },
+            { name: MUSIC_TRACK_NAME, type: 'audio', elements: musicBed(finish, plan.duration) },
         ]
     );
     return notes;
@@ -454,6 +506,32 @@ async function sfxElements(plan: EditPlan, projectKey: string, notes: string[]):
         });
     }
     if (out.length < cues.length) notes.push('Some sound effects could not be added.');
+    return out;
+}
+
+/** The music under the whole vlog: cut to its length, or repeated back to back until it is covered. */
+function musicBed(finish: VlogFinish, length: number): MediaElement[] {
+    const item = finish.musicId ? useMediaStore.getState().getItem(finish.musicId) : null;
+    if (!item || !item.duration || length <= 0) return [];
+    const volume = Math.min(1, Math.max(0, finish.musicVolume));
+    const out: MediaElement[] = [];
+    for (let start = 0; start < length - 0.05 && out.length < 50; start += item.duration) {
+        const used = Math.min(item.duration, length - start);
+        out.push({
+            id: generateId('clip'),
+            type: 'media',
+            mediaId: item.id,
+            name: item.name,
+            duration: item.duration,
+            startTime: Math.round(start * 1000) / 1000,
+            trimStart: 0,
+            trimEnd: Math.max(0, item.duration - used),
+            muted: false,
+            volume,
+            speed: 1,
+            filter: 'none',
+        });
+    }
     return out;
 }
 

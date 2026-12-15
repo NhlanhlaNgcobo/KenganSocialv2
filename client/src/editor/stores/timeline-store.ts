@@ -189,7 +189,9 @@ interface TimelineState {
      */
     /**
      * Writes a generated edit in one undo step: `main` replaces the main track; text tracks and
-     * extra media/audio tracks (AI B-roll, AI sound effects) replace earlier tracks of the same name.
+     * extra tracks (AI B-roll, AI layout, AI sound effects, vlog music) replace earlier tracks of the
+     * same name and type, so applying again never stacks a second copy. Media tracks go above the
+     * main track; audio tracks go at the bottom.
      */
     applyGeneratedEdit: (
         main: MediaElement[],
@@ -734,8 +736,9 @@ export const useTimelineStore = create<TimelineState>((set, get) => {
                 .filter((t) => t.isMain || !extraNames.has(`${t.type}:${t.name}`))
                 .map((t) => (t.isMain ? { ...t, elements: main } : t));
             const added = textTracks.filter((t) => t.elements.length).map((t) => ({ ...createTrack('text'), name: t.name, elements: t.elements as TimelineElement[] }));
-            const extras = extraTracks.filter((t) => t.elements.length).map((t) => ({ ...createTrack(t.type), name: t.name, elements: t.elements as TimelineElement[] }));
-            writeTracks([...added, ...extras, ...kept]);
+            const extra = (type: 'media' | 'audio') =>
+                extraTracks.filter((t) => t.type === type && t.elements.length).map((t) => ({ ...createTrack(t.type), name: t.name, elements: t.elements as TimelineElement[] }));
+            writeTracks([...added, ...extra('media'), ...kept, ...extra('audio')]);
             set({ selected: [] });
         },
 

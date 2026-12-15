@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { FILTER_PREVIEW_CSS, LOOK_LABELS } from '../../constants';
 import { EFFECTS, TRANSITIONS } from '../../lib/fx';
-import { Loader2, Wand2 } from 'lucide-react';
+import { Loader2, Music, Wand2 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { musicApi, type SongGenres } from '../../../lib/music-api';
 import { applyTemplate, TEMPLATES, wideLayout, type AutoCutTemplate, type TemplateMusic, type WideFootage } from '../../lib/templates';
 import { CANVAS_SIZES } from '../../constants';
 import { useAiStore } from '../../stores/ai-store';
+import { useProjectStore } from '../../stores/project-store';
 import { useTimelineStore } from '../../stores/timeline-store';
 import { useUiStore } from '../../stores/ui-store';
 import { arrangeClips } from '../../lib/arrange-clips';
@@ -68,6 +69,24 @@ function AutoCutTemplates() {
     const allowAi = plan !== 'starter';
     const [songGenres, setSongGenres] = useState<SongGenres | null>(null);
     const [music, setMusic] = useState<Pick<TemplateMusic, 'genre' | 'vocals'>>({ genre: TEMPLATES[0].music?.genre || '', vocals: TEMPLATES[0].music?.vocals || 'any' });
+    // Your own track (an audio item in this project) replaces the library song when set.
+    const [ownMusicId, setOwnMusicId] = useState<string | null>(null);
+    const [beatSync, setBeatSync] = useState(true);
+    const mediaItems = useMediaStore((s) => s.items);
+    const audioItems = mediaItems.filter((i) => i.type === 'audio');
+    const musicInput = useRef<HTMLInputElement>(null);
+    const uploadMusic = async (file: File) => {
+        const key = useProjectStore.getState().projectKey;
+        if (!key) return;
+        try {
+            const [item] = await useMediaStore.getState().addFiles([file], key);
+            if (item?.type === 'audio') setOwnMusicId(item.id);
+            else notify('That file could not be read as music. Try an MP3, WAV or M4A.', 'error');
+        } catch (error) {
+            notify((error as Error).message, 'error');
+        }
+    };
+    const hasMusic = !!ownMusicId || !!music.genre;
 
     useEffect(() => {
         musicApi.songGenres().then(setSongGenres).catch(() => setSongGenres(null));
@@ -105,6 +124,8 @@ function AutoCutTemplates() {
                 lowerThird: texts.lowerThird,
                 music: music.genre ? music : null,
                 wide,
+                musicItemId: ownMusicId,
+                beatSync: hasMusic && beatSync,
                 signal: controller.current.signal,
                 onStage: (stage, progress) => setRunning({ stage, progress }),
             });
@@ -183,7 +204,7 @@ function AutoCutTemplates() {
                     </label>;
                 })}
                 <label className="ke-range"><span>Edit pace</span><input aria-label="Template edit pace" disabled={!!running} type="range" min={0.5} max={2} step={0.1} value={pace} onChange={(e) => setPace(Number(e.target.value))} /><strong>{pace.toFixed(1)}×</strong></label>
-                <p className="ke-note">Pace changes shot lengths. Short sources are trimmed to what is available. Cuts use this recipe’s timing; they are not automatically synced to music.</p>
+                <p className="ke-note">Pace changes shot lengths. Short sources are trimmed to what is available. With music and “Cut on the beat”, each cut moves to the nearest beat of the song.</p>
             </div> : null}
 
             {!selected.recipe && sourceIsWide && CANVAS_SIZES[selected.ratio].height > CANVAS_SIZES[selected.ratio].width ? (
@@ -242,6 +263,28 @@ function AutoCutTemplates() {
                         </select>
                     </div>
                 </div>
+                <div className="ke-field">
+                    <span>Your music</span>
+                    <div className="ke-music-filters">
+                        <select className="ke-select ke-select--sm" value={ownMusicId || ''} onChange={(e) => setOwnMusicId(e.target.value || null)} disabled={!!running} aria-label="Your music">
+                            <option value="">{audioItems.length ? 'Use the library song above' : 'No music uploaded yet'}</option>
+                            {audioItems.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                    {a.name}
+                                </option>
+                            ))}
+                        </select>
+                        <input ref={musicInput} type="file" accept="audio/*" hidden onChange={(e) => e.target.files?.[0] && uploadMusic(e.target.files[0])} />
+                        <button className="ke-btn ke-btn--sm" onClick={() => musicInput.current?.click()} disabled={!!running}>
+                            <Music size={13} /> Upload
+                        </button>
+                    </div>
+                    {ownMusicId ? <small className="ke-muted">Your track replaces the library song.</small> : null}
+                </div>
+                <label className="ke-check">
+                    <input type="checkbox" checked={hasMusic && beatSync} onChange={(e) => setBeatSync(e.target.checked)} disabled={!!running || !hasMusic} />
+                    <span>Cut on the beat {hasMusic ? '' : '(pick music first)'}</span>
+                </label>
             </div>
 
             {running ? (

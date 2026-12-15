@@ -19,6 +19,7 @@ import { TREND_TEMPLATES, type RecipeShot } from './trend-templates';
 import { CREATOR_TEMPLATES } from './creator-templates';
 import { arrangeClips } from './arrange-clips';
 import { buildRecipe } from './recipe-plan';
+import { cutToBeats, detectBeats } from './beat-sync';
 import { generateId } from './time';
 import { cutTransition } from './cut-transitions';
 import type { MediaItem, TimelineTrack } from '../types';
@@ -51,6 +52,8 @@ export interface AutoCutTemplate {
     grade?: ColorGrade;
     effects?: ClipEffect[];
     transition?: ClipTransition | null;
+    /** Several transitions used in turn, cut by cut (montages); takes the place of `transition`. */
+    transitions?: ClipTransition[];
     recipe?: RecipeShot[];
     category?: 'gym' | 'lifestyle' | 'vlog';
     /**
@@ -90,6 +93,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         ratio: '9:16',
         targetSeconds: 20,
         strategy: 'highlights',
+        transitions: [{ type: 'ks-whip-carry', duration: 0.3 }, { type: 'ks-focus-snap', duration: 0.25 }, { type: 'flash', duration: 0.2 }],
         clipSeconds: [2, 5],
         fill: true,
         framing: 'punch',
@@ -105,6 +109,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         wide: 'fit',
         targetSeconds: 45,
         strategy: 'longest-speech',
+        transition: { type: 'dissolve', duration: 0.25 },
         clipSeconds: [20, 60],
         fill: true,
         framing: 'slow-zoom',
@@ -119,6 +124,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         ratio: '1:1',
         targetSeconds: 15,
         strategy: 'even',
+        transitions: [{ type: 'ks-luma-bloom', duration: 0.45 }, { type: 'slideleft', duration: 0.4 }, { type: 'ks-focus-snap', duration: 0.35 }],
         clipSeconds: [3, 3],
         fill: true,
         framing: 'kenburns',
@@ -135,6 +141,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         ratio: '9:16',
         targetSeconds: 15,
         strategy: 'even',
+        transitions: [{ type: 'flash', duration: 0.2 }, { type: 'ks-whip-carry', duration: 0.3 }, { type: 'zoomin', duration: 0.25 }, { type: 'ks-crash-reveal', duration: 0.3 }],
         clipSeconds: [1.2, 1.2],
         fill: true,
         framing: 'punch',
@@ -149,6 +156,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         ratio: '16:9',
         targetSeconds: null,
         strategy: 'tidy',
+        transition: { type: 'ks-focus-snap', duration: 0.2 },
         clipSeconds: [1, 600],
         fill: false,
         framing: 'punch',
@@ -230,6 +238,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         wide: 'fit',
         targetSeconds: 40,
         strategy: 'longest-speech',
+        transition: { type: 'dissolve', duration: 0.5 },
         clipSeconds: [20, 45],
         fill: true,
         framing: 'slow-zoom',
@@ -299,6 +308,7 @@ export const TEMPLATES: AutoCutTemplate[] = [
         ratio: '9:16',
         targetSeconds: 50,
         strategy: 'longest-speech',
+        transition: { type: 'fadeblack', duration: 0.7 },
         clipSeconds: [25, 60],
         fill: true,
         framing: 'slow-zoom',
@@ -429,11 +439,21 @@ export interface ApplyOptions {
     lowerThird?: string;
     /** Music choice: undefined keeps the template default, null means no music. */
     music?: Pick<TemplateMusic, 'genre' | 'vocals'> | null;
+    /** The user's own track (an audio item in the project) instead of a library song. */
+    musicItemId?: string | null;
+    /** Snap every cut to the nearest beat of the music, keeping the template's shape and transitions. */
+    beatSync?: boolean;
     allowAi: boolean;
     /** Wide footage in a vertical template; undefined uses the template's choice. */
     wide?: WideFootage;
     onStage?: (stage: string, progress: number) => void;
     signal?: AbortSignal;
+}
+
+/** The transition into cut `i` (1-based after the first): rotating through `transitions`, else `transition`. */
+export function templateTransition(template: AutoCutTemplate, i: number): ClipTransition | null {
+    if (template.transitions?.length) return template.transitions[(i - 1) % template.transitions.length];
+    return template.transition || null;
 }
 
 export async function applyTemplate(template: AutoCutTemplate, mediaId: string, opts: ApplyOptions): Promise<string> {
@@ -453,7 +473,16 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
     };
     check();
     const report = opts.onStage || (() => {});
-    const music: TemplateMusic | null = opts.music === undefined ? template.music || null : opts.music === null ? null : { ...(template.music || UNDERSCORE), ...opts.music };
+    const ownMusic = opts.musicItemId ? useMediaStore.getState().getItem(opts.musicItemId) : null;
+    if (opts.musicItemId && (!ownMusic || ownMusic.type !== 'audio')) throw new Error('Your music is no longer in this project. Add it again.');
+    // Your own track leads (louder); the footage's own sound sits under it as the template sets.
+    const music: TemplateMusic | null = ownMusic
+        ? { genre: '', vocals: 'any', volume: 0.9, originalVolume: template.music ? template.music.originalVolume : 0.3 }
+        : opts.music === undefined
+          ? template.music || null
+          : opts.music === null
+            ? null
+            : { ...(template.music || UNDERSCORE), ...opts.music };
     const automaticallyAssigned = arrangeClips(template.recipe || [], useMediaStore.getState().items);
     const sources = (template.recipe || []).map((_, i) => {
         const id = opts.sourceIds?.[i] || automaticallyAssigned[i] || mediaId;
@@ -489,8 +518,9 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
             color: templateColor(template),
             // Fit: this piece is the blurred backdrop; the whole shot sits on the layout track above.
             effects: fit ? [...(template.effects || []), { type: 'blur', amount: 0.7, enabled: true }] : template.effects,
-            // Dissolves only where the cut skips real time; never under a fit layout (its top copy cuts hard).
-            transitionIn: i > 0 && !fit ? cutTransition(template.transition, { prevLength: prev.end - prev.start, nextLength: seg.end - seg.start, gap: seg.start - prev.end }) : null,
+            // The template's transition for this cut, used only where the cut skips real time; never
+            // under a fit layout (its top copy cuts hard).
+            transitionIn: i > 0 && !fit ? cutTransition(templateTransition(template, i), { prevLength: prev.end - prev.start, nextLength: seg.end - seg.start, gap: seg.start - prev.end }) : null,
             transform: fit ? { ...DEFAULT_TRANSFORM, scale: fillScale(media.width || 0, media.height || 0, canvas.width, canvas.height) } : framingFor(template, i, base),
         };
         cursor += seg.end - seg.start;
@@ -515,7 +545,10 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
     let musicItem: MediaItem | null = null;
     let musicNote = '';
     let downloaded: { file: File; title: string; credit: string; artist: string } | null = null;
-    if (music) {
+    if (ownMusic) {
+        musicItem = ownMusic;
+        musicNote = ` Music: ${ownMusic.name}.`;
+    } else if (music) {
         report('Preparing music', 80);
         try {
             const track = await musicApi.pickSong({ genre: music.genre, vocals: music.vocals, minSeconds: total });
@@ -578,11 +611,25 @@ export async function applyTemplate(template: AutoCutTemplate, mediaId: string, 
         useProjectStore.setState({ ratio: initialProject.ratio, backgroundColor: initialProject.backgroundColor });
         throw error;
     }
+    // Cuts onto the beat: the template's shot lengths, each cut moved to the nearest beat of the music.
+    let beatNote = '';
+    if (opts.beatSync && musicItem) {
+        report('Cutting on the beat', 92);
+        const track = useTimelineStore.getState().tracks.flatMap((t) => t.elements).find((e) => e.type === 'media' && e.mediaId === musicItem!.id);
+        try {
+            if (!track) throw new Error('the music is not on the timeline');
+            const analysis = await detectBeats(track.id);
+            const result = cutToBeats({ mode: 'nearest', every: 1 });
+            beatNote = result.error ? ` Beat sync skipped: ${result.error}` : ` Cut on the beat: ${result.synced} of ${result.total} cuts at ${Math.round(analysis.bpm)} BPM.`;
+        } catch (error) {
+            beatNote = ` Beat sync skipped: ${(error as Error).message}.`;
+        }
+    }
     usePlaybackStore.getState().seek(0);
     report('Done', 100);
     const parts = [`${template.name}: ${mainElements.length} cuts, ${Math.round(total)}s`];
     if (fit) parts.push('whole shot over a blurred background');
     if (captionCount) parts.push(`${captionCount} captions`);
     if (!recipe && !usedAi && template.strategy !== 'even') parts.push(analysisError ? `fallback cuts (AI analysis failed: ${analysisError})` : 'fallback cuts (AI analysis needs a paid plan)');
-    return `${parts.join(', ')}.${musicNote} Ctrl+Z restores the previous edit and canvas.`;
+    return `${parts.join(', ')}.${musicNote}${beatNote} Ctrl+Z restores the previous edit and canvas.`;
 }

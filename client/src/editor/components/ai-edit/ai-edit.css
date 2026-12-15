@@ -668,3 +668,72 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* Vlog: several clips joined in order (VlogClips.tsx). */
+.aie-vlog {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.aie-vlog__clips {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.aie-vlog__clips li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px 4px 8px;
+    border: 1px solid var(--ke-border);
+    border-radius: 8px;
+    background: var(--ke-panel-2);
+}
+
+.aie-vlog__n {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--ke-panel-3);
+    color: var(--ke-text-2);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.aie-vlog__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.aie-vlog__clips .ke-icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.aie-vlog .aie-options__row .ke-select {
+    flex: 1;
+    min-width: 180px;
+}
+
+.aie-vlog input[type='range'] {
+    flex: 1;
+    min-width: 120px;
+    accent-color: var(--ke-accent);
+}
+
+.aie-vlog__hint {
+    flex-basis: 100%;
+    font-size: 12px;
+}

@@ -69,3 +69,21 @@ export function signMediaResponse(req, res, next) {
     };
     next();
 }
+
+/**
+ * Short-lived link to a clip project's source video, for <video> playback (which can't send the
+ * sign-in header). Its own namespace, so it can never be swapped with a media-v1 signature.
+ */
+function clipSourceDigest(projectId, expires) {
+    const key = process.env.TOKEN_ENCRYPTION_KEY;
+    if (!key || key.length < 32) throw new Error('TOKEN_ENCRYPTION_KEY must be configured for private media');
+    return createHmac('sha256', key).update(`clip-source-v1:${projectId}:${expires}`).digest('hex');
+}
+export function signClipSourceUrl(projectId, ttlSeconds = 3600) {
+    const expires = Math.floor(Date.now() / 1000) + ttlSeconds;
+    return `${base()}${PATH}clip-source/${encodeURIComponent(projectId)}?expires=${expires}&signature=${clipSourceDigest(projectId, expires)}`;
+}
+export function validClipSourceSignature(projectId, expires, signature, now = Date.now()) {
+    if (!/^[0-9a-f-]{36}$/.test(String(projectId)) || !/^\d+$/.test(String(expires)) || Number(expires) <= now / 1000 || !/^[a-f0-9]{64}$/.test(String(signature))) return false;
+    try { return timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(clipSourceDigest(projectId, expires), 'hex')); } catch { return false; }
+}

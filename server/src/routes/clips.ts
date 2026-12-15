@@ -10,9 +10,11 @@ import { db } from '../utils/firestore';
 import { withWorkspace } from '../middleware/withWorkspace';
 import { checkLimit, consumeUsage, isBeta, maxSourceMinutes, mediaPlan, planRateLimit, refundUsage } from '../middleware/planGate';
 import { transcriptionMinutes } from '../utils/planLimits';
+import { retentionMs } from '../jobs/temp-sweeper.js';
 import { effectivePlan } from '../utils/trial';
 import { probe } from '../services/ffmpeg-runner.js';
 import { getUploadPath, storeUpload } from '../services/manual-edit.service.js';
+import { signClipSourceUrl } from '../services/media-links.js';
 import { enqueueClipJob } from '../services/clips/queue.js';
 import { analyzeSource, CAPTION_STYLES, CLIP_LENGTHS, createClips, LAYOUTS, normalizeClipRequest, planFrames, PLATFORMS, RATIOS, renderClips } from '../services/clips/index.js';
 import { applyApproval, buildEditPlan } from '../services/clips/edit-plan.js';
@@ -154,6 +156,8 @@ async function runProject(
                 note: found.note || null,
                 duration: found.duration,
                 editPlan: buildEditPlan(found.found, found.words, request, found.duration, found.frames),
+                // The source is cleaned up on the temp sweeper's clock; after that the plan can't be cut.
+                planExpiresAt: planExpiry(sourcePath),
                 updatedAt: new Date().toISOString(),
             });
             return;
@@ -411,6 +415,32 @@ router.get('/:id', withWorkspace, async (req: Request, res: Response) => {
     }
 });
 
+/** When an edit plan stops being approvable: the source upload's age plus the temp retention. */
+function planExpiry(sourcePath: string) {
+    let uploaded = Date.now();
+    try {
+        uploaded = fs.statSync(sourcePath).mtimeMs;
+    } catch {
+        // keep now
+    }
+    return new Date(uploaded + retentionMs()).toISOString();
+}
+
+/** A 1-hour link to play this project's source video (plan review previews). 410 once it is gone. */
+router.get('/:id/source-link', withWorkspace, async (req: Request, res: Response) => {
+    try {
+        const found = await loadOwned(req, res);
+        if (!found) return;
+        const p = found.data;
+        const file = p.sourceUploadId ? getUploadPath(p.sourceUploadId, p.userId) : null;
+        if (!file || !fs.existsSync(file)) return res.status(410).json({ error: 'The original video is no longer on the server.', code: 'SOURCE_GONE' });
+        res.json({ url: signClipSourceUrl(p.id), expiresIn: 3600 });
+    } catch (error: any) {
+        console.error('[Clips] Source link failed:', error.message);
+        if (!res.headersSent) res.status(500).json({ error: 'Could not prepare the video. Try again.' });
+    }
+});
+
 /**
  * Approves an edit plan: only the kept clips are cut, with the user's trims, text and framing.
  * The project moves from 'awaiting_approval' to 'processing' in a transaction, so a plan renders once.
@@ -435,6 +465,15 @@ router.post('/:id/approve', withWorkspace, planRateLimit(), async (req: Request,
         // The upload belongs to whoever started the project (a teammate may approve it).
         const sourcePath = p.sourceUploadId ? getUploadPath(p.sourceUploadId, p.userId) : null;
         if (!sourcePath || !fs.existsSync(sourcePath)) {
+            // The plan can never be cut now: close it (once) and give the clip analysis back. The
+            // transcription minutes stay used: that work was done to build the plan.
+            const closed = await db.runTransaction(async (t: any) => {
+                const snap = await t.get(found.doc.ref);
+                if (snap.data()?.status !== 'awaiting_approval') return false;
+                t.update(found.doc.ref, { status: 'failed', stage: 'Plan expired', error: 'This plan expired: the original video is no longer on the server. Start a new project to cut these clips.', errorCode: 'PLAN_EXPIRED', updatedAt: new Date().toISOString() });
+                return true;
+            });
+            if (closed) await refundUsage(p.workspaceId, (req as any).plan, 'clipAnalysis');
             return res.status(410).json({ error: 'The original video is no longer on the server. Start a new project to cut these clips.', code: 'SOURCE_GONE' });
         }
 

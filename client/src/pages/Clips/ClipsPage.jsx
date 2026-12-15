@@ -53,6 +53,12 @@ function safeName(text) {
     return (text || 'clip').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 50).toLowerCase() || 'clip';
 }
 
+/**
+ * The file behind the last project made in this tab, so its plan review can play it instantly and
+ * open it in the editor without downloading it back. A reference to the file on disk, not a copy.
+ */
+let lastUpload = { projectId: null, file: null };
+
 export default function ClipsPage() {
     const [params, setParams] = useSearchParams();
     const projectId = params.get('project');
@@ -149,6 +155,7 @@ function NewProject({ onCreated, onOpen }) {
             } else {
                 const sourceUploadId = await uploadVideo(file, setUpload, controller.signal);
                 ({ id } = await clipsApi.create({ ...shortsRequest(options), prompt: options.prompt, reviewPlan: options.reviewPlan, sourceUploadId, sourceName: file.name }));
+                lastUpload = { projectId: id, file };
             }
             onCreated(id);
         } catch (err) {
@@ -365,6 +372,10 @@ function NewProject({ onCreated, onOpen }) {
 }
 
 function ProjectView({ id, onBack }) {
+    const navigate = useNavigate();
+    const setEditorVideo = useEditorStore((s) => s.setVideo);
+    const setEditorSegments = useEditorStore((s) => s.setSegments);
+    const localFile = lastUpload.projectId === id ? lastUpload.file : null;
     const [project, setProject] = useState(null);
     const [error, setError] = useState('');
     const [reload, setReload] = useState(0);
@@ -412,6 +423,20 @@ function ProjectView({ id, onBack }) {
     const review = Boolean(project?.request?.reviewPlan);
     const steps = review ? REVIEW_STEPS : STEPS;
     const current = stepIndex(project?.stage, review, Boolean(project?.approval));
+
+    /** Opens the source in the editor, already cut to the plan's kept clips (downloads it if this browser doesn't have it). */
+    const openPlanInEditor = async ({ segments }) => {
+        let source = localFile;
+        if (!source) {
+            const { url } = await clipsApi.sourceLink(project.id);
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(res.status === 410 ? 'The original video is no longer on the server.' : 'The video could not be downloaded. Try again.');
+            source = new File([await res.blob()], project.sourceName || 'video.mp4', { type: 'video/mp4' });
+        }
+        setEditorVideo(source);
+        setEditorSegments(segments);
+        navigate('/editor');
+    };
 
     return (
         <>
@@ -481,7 +506,7 @@ function ProjectView({ id, onBack }) {
             ) : null}
             {project?.note ? <p className="clips-note">{project.note}</p> : null}
 
-            {project?.status === 'awaiting_approval' && project.editPlan ? <EditPlanReview key={project.id} project={project} onApprove={approve} onDiscard={remove} /> : null}
+            {project?.status === 'awaiting_approval' && project.editPlan ? <EditPlanReview key={project.id} project={project} onApprove={approve} onDiscard={remove} localFile={localFile} onOpenInEditor={openPlanInEditor} /> : null}
 
             {clips.length ? (
                 <div className={`clips-grid is-${(project.request?.ratio || '9:16').replace(':', 'x')}`}>

@@ -120,3 +120,14 @@ test('reference videos are deleted after measuring, but only inside the import f
         fs.rmSync(outside, { recursive: true, force: true });
     }
 });
+
+test('edit templates: style edits are sanitised before they are saved as overrides', async () => {
+    const { newTemplate, referenceFrom, withChanges } = await import('../../src/services/ai-edit/templates.js');
+    const { sanitizeProfile } = await import('../../src/services/ai-edit/profile.js');
+    const profile = sanitizeProfile({ format: { aspect: '9:16' }, pacing: { avgShotSec: 2, cutsPerMinute: 28 } });
+    const t = newTemplate({ id: 't', name: 'Podcast', reference: referenceFrom(profile, { id: 'r' }), createdBy: 'u' });
+    const next = withChanges(t, { captions: { font: 'x'.repeat(900000), junk: { deep: true } }, pacing: { cutsPerMinute: 99999 } });
+    assert.ok(JSON.stringify(next.overrides).length < 2000, 'no oversized values are stored');
+    assert.equal(next.overrides.captions?.junk, undefined, 'unknown fields are dropped');
+    assert.ok(next.overrides.pacing.cutsPerMinute <= 120, 'values are clamped');
+});

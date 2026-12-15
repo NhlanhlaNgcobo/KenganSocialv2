@@ -19,7 +19,11 @@ import {
   Users,
   CreditCard,
   Settings,
+  Film,
+  Bot,
+  Repeat2,
 } from 'lucide-react';
+import ViewTabs, { RedirectToView } from './components/layout/ViewTabs';
 
 import './index.css';
 import DialogHost from './components/dialog/DialogHost';
@@ -44,8 +48,6 @@ const LegalPage = lazy(() => import('./pages/LegalPage'));
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
 const TrendingFeed = lazy(() => import('./pages/Trending/TrendingFeed'));
 const DMManager = lazy(() => import('./pages/DM/DMManager'));
-const AdsPage = lazy(() => import('./pages/AdsPage'));
-const LaunchPage = lazy(() => import('./pages/Launch/LaunchPage'));
 const ClipsPage = lazy(() => import('./pages/Clips/ClipsPage'));
 const RepurposePage = lazy(() => import('./pages/Repurpose/RepurposePage'));
 const MarketingPage = lazy(() => import('./pages/Marketing/MarketingPage'));
@@ -110,9 +112,10 @@ function App() {
                 <Route index element={<DashboardPage />} />
 
                 <Route path="connections" element={<ConnectionsPage />} />
-                <Route path="content" element={<ContentStudioPage />} />
-                <Route path="scheduler" element={<CalendarPage />} />
-                <Route path="ai-tools" element={<AiToolsPage />} />
+                {/* Tabs that did the same job are one tab with a switcher; old addresses redirect. */}
+                <Route path="scheduler" element={<ViewTabs label="Publish" views={[{ id: 'calendar', label: 'Calendar', icon: Calendar, element: <CalendarPage /> }, { id: 'new-post', label: 'New post', icon: FileVideo, element: <ContentStudioPage /> }]} />} />
+                <Route path="content" element={<RedirectToView to="/dashboard/scheduler" value="new-post" />} />
+                <Route path="ai-tools" element={<ViewTabs label="AI writer" views={[{ id: 'write', label: 'Write', icon: Sparkles, element: <AiToolsPage /> }, { id: 'repurpose', label: 'Repurpose', icon: Repeat2, element: <RepurposePage /> }]} />} />
                 <Route path="analytics" element={<AnalyticsDashboard />} />
                 <Route path="automation" element={<AutomationPage />} />
                 <Route path="leads" element={<LeadsBoard />} />
@@ -120,15 +123,15 @@ function App() {
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="trending" element={<TrendingFeed />} />
                 <Route path="dm" element={<DMManager />} />
-                <Route path="ads" element={<AdsPage />} />
-                <Route path="launch" element={<LaunchPage />} />
-                <Route path="clips" element={<ClipsPage />} />
-                <Route path="repurpose" element={<RepurposePage />} />
+                <Route path="ads" element={<RedirectToView to="/dashboard/marketing" param="tab" value="ads" />} />
+                <Route path="launch" element={<RedirectToView to="/dashboard/marketing" param="tab" value="launch" />} />
+                <Route path="clips" element={<ViewTabs label="Clips" views={[{ id: 'clips', label: 'Clips', icon: Film, element: <ClipsPage /> }, { id: 'autopilot', label: 'Autopilot', icon: Bot, element: <AutopilotPage /> }]} />} />
+                <Route path="repurpose" element={<RedirectToView to="/dashboard/ai-tools" value="repurpose" />} />
                 <Route path="marketing" element={<MarketingPage />} />
                 <Route path="clients" element={<ClientsPage />} />
                 {/* Private pilot admin (server checks the pilotAdmin claim) */}
                 <Route path="pilot-admin" element={<PilotAdminPage />} />
-                <Route path="autopilot" element={<AutopilotPage />} />
+                <Route path="autopilot" element={<RedirectToView to="/dashboard/clips" value="autopilot" />} />
                 <Route path="story" element={<StoryStudioPage />} />
                 {/* Video editor moved to /editor for full-screen layout */}
               </Route>
