@@ -13,10 +13,10 @@
     --ke-text-3: #8e8e97; /* 4.8:1 or better on every editor panel */
     /* The editor is always dark, so its accent is fixed rather than following the app theme
        (the light theme's near-black accent would vanish on these panels). */
-    --ke-accent: var(--accent-primary);
-    --ke-accent-2: var(--accent-text);
-    --ke-accent-soft: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-    --ke-accent-contrast: var(--accent-contrast);
+    --ke-accent: #e4e4e7;
+    --ke-accent-2: #d4d4d8;
+    --ke-accent-soft: color-mix(in srgb, #e4e4e7 16%, transparent);
+    --ke-accent-contrast: #09090b;
     --ke-danger: #ef4444;
     --ke-ok: #10b981;
     --ke-media: #3b6fd8;

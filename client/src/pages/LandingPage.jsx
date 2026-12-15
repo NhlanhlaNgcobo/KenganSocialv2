@@ -8,7 +8,6 @@ import {
     Captions,
     Check,
     ChevronDown,
-    Clapperboard,
     Crop,
     Instagram,
     Facebook,
@@ -16,13 +15,11 @@ import {
     Megaphone,
     Music2,
     Palette,
-    PenLine,
     Play,
     Scissors,
     ShieldCheck,
     Sparkles,
     Upload,
-    Wand2,
     Youtube,
 } from 'lucide-react';
 import LandingNavbar from '../components/layout/LandingNavbar';
@@ -31,6 +28,8 @@ import CaptionShowcase from './Landing/CaptionShowcase';
 import LoopVideo from './Landing/LoopVideo';
 import FreeClip from './Landing/FreeClip';
 import TutorialDemo from './Landing/TutorialDemo';
+import ScrollStory from './Landing/ScrollStory';
+import PlatformLogo from '../components/brand/PlatformLogo';
 import { useReveal } from './Landing/useReveal';
 import './LandingPage.css';
 
@@ -45,37 +44,23 @@ const NETWORKS = [
 
 /** What each account connection does: platform reviewers check the site explains it. */
 const INTEGRATIONS = [
-    { icon: Instagram, name: 'Instagram', text: 'Publish Reels you create or schedule, see your account insights, and answer direct messages from one inbox, with automated replies only if you switch them on. Needs a professional account linked to a Facebook Page.' },
-    { icon: Facebook, name: 'Facebook Pages', text: 'Publish posts and videos to the Page you choose, and see its follower count.' },
-    { icon: Music2, name: 'TikTok', text: 'Post videos to your TikTok account. You pick who can see each post, whether people can comment, duet or stitch, and any content disclosure before it goes out.' },
-    { icon: Youtube, name: 'YouTube', text: 'Upload videos and Shorts with the visibility you choose, manage your uploads, read comments and see channel analytics.' },
-];
-
-const STEPS = [
-    { icon: Upload, title: 'Bring one long video', text: 'Upload a podcast, a livestream or a webinar you recorded. Up to 2 GB.' },
-    { icon: Wand2, title: 'Get shorts that are ready to post', text: 'Ranked by how likely they are to hold attention, with faces framed and captions burned in.' },
-    { icon: CalendarClock, title: 'Schedule the whole week', text: 'Drop them on the calendar for TikTok, Reels, Shorts and more, from one place.' },
+    { platform: 'instagram', name: 'Instagram', text: 'Publish Reels you create or schedule, see your account insights, and answer direct messages from one inbox, with automated replies only if you switch them on. Needs a professional account linked to a Facebook Page.' },
+    { platform: 'facebook', name: 'Facebook Pages', text: 'Publish posts and videos to the Page you choose, and see its follower count.' },
+    { platform: 'tiktok', name: 'TikTok', text: 'Post videos to your TikTok account. You pick who can see each post, whether people can comment, duet or stitch, and any content disclosure before it goes out.' },
+    { platform: 'youtube', name: 'YouTube', text: 'Upload videos and Shorts with the visibility you choose, manage your uploads, read comments and see channel analytics.' },
 ];
 
 const FEATURES = [
     {
         id: 'clips',
-        icon: Scissors,
         title: 'Face-tracked shorts',
         text: 'Two people on a podcast? Each gets their own half of the screen. One speaker? The crop follows them.',
         wide: true,
     },
-    { id: 'marketing', icon: Megaphone, title: 'Brand kit and carousels', text: 'Paste your website once. Your colours, fonts and voice style every carousel.' },
-    { id: 'launch', icon: Clapperboard, title: 'Launch video from a link', text: 'A 15–30 second promo built from your own site, with music and a caption.' },
-    { id: 'writer', icon: PenLine, title: 'AI writer', text: 'Captions, hooks and scripts written for each platform.' },
-    { id: 'inbox', icon: MessageCircle, title: 'Inbox and automations', text: 'Reply to DMs in one place and turn keywords into leads automatically.' },
-];
-
-const STATS = [
-    { value: '8', label: 'caption templates' },
-    { value: '4', label: 'face-aware layouts' },
-    { value: '4', label: 'networks to post to' },
-    { value: '10', label: 'shorts from one video' },
+    { id: 'marketing', title: 'Brand kit and carousels', text: 'Paste your website once. Your colours, fonts and voice style every carousel.' },
+    { id: 'launch', title: 'Launch video from a link', text: 'A 15–30 second promo built from your own site, with music and a caption.' },
+    { id: 'writer', title: 'AI writer', text: 'Captions, hooks and scripts written for each platform.' },
+    { id: 'inbox', title: 'Inbox and automations', text: 'Reply to DMs in one place and turn keywords into leads automatically.' },
 ];
 
 const PLANS = [
@@ -274,18 +259,29 @@ function FeatureArt({ id }) {
         );
     }
     if (id === 'marketing') {
+        // A carousel in a sample brand: the colours and type a website gives the brand kit.
         return (
             <div className="lp-art lp-art--marketing" aria-hidden="true">
+                <div className="lp-art__slides">
+                    <div className="lp-slide is-cover">
+                        <small>Harbour Coffee</small>
+                        <strong>3 pricing mistakes small cafés make</strong>
+                        <span>Swipe →</span>
+                    </div>
+                    <div className="lp-slide">
+                        <small>01</small>
+                        <strong>Pricing from cost, not value</strong>
+                    </div>
+                    <div className="lp-slide is-accent">
+                        <small>02</small>
+                        <strong>Never testing a higher price</strong>
+                    </div>
+                </div>
                 <div className="lp-art__swatches">
                     <i />
                     <i />
                     <i />
-                    <i />
-                </div>
-                <div className="lp-art__slides">
-                    <i />
-                    <i />
-                    <i />
+                    <em>Fraunces · Inter</em>
                 </div>
             </div>
         );
@@ -293,17 +289,23 @@ function FeatureArt({ id }) {
     if (id === 'launch') {
         return (
             <div className="lp-art lp-art--launch lp-art--real" aria-hidden="true">
-                <LoopVideo name="launch" className="lp-art__media" />
-                <span className="lp-art__url">Made with KenganSocial</span>
+                {/* The clip opens on a blank intro, so the card shows its title frame. */}
+                <img src="/landing/launch.jpg" alt="" className="lp-art__media" loading="lazy" />
+                <span className="lp-art__url">Made with KenganSocial · 0:15</span>
             </div>
         );
     }
     if (id === 'writer') {
+        // What the writer returns for one clip: a hook, a caption and tags, per platform.
         return (
             <div className="lp-art lp-art--writer" aria-hidden="true">
-                <i />
-                <i />
-                <i />
+                <p>
+                    <small>Hook · TikTok</small>Nobody tells you this about pricing
+                </p>
+                <p>
+                    <small>Caption · Reels</small>We almost quit in year one. This one change kept us open →
+                </p>
+                <p className="is-tags">#smallbusiness #podcast #pricing</p>
             </div>
         );
     }
@@ -401,7 +403,9 @@ export default function LandingPage() {
                 <section className="lp-section container lp-reel" aria-labelledby="reel-title">
                     <header className="lp-section__head" data-reveal>
                         <span className="lp-kicker">Real output</span>
-                        <h2 id="reel-title">Made by KenganSocial, not mocked up</h2>
+                        <h2 id="reel-title">
+                            Made by KenganSocial, not <em>mocked up</em>
+                        </h2>
                         <p>Every clip here was cut, framed and captioned by the same engine you get, from an ordinary landscape recording.</p>
                     </header>
                     <div className="lp-reel__row">
@@ -419,60 +423,47 @@ export default function LandingPage() {
                     </div>
                 </section>
 
-                <section className="lp-section container" id="integrations" aria-labelledby="integrations-title">
-                    <header className="lp-section__head" data-reveal>
+                <section className="lp-section container lp-connect" id="integrations" aria-labelledby="integrations-title">
+                    <header className="lp-connect__head" data-reveal>
                         <span className="lp-kicker">Connected accounts</span>
-                        <h2 id="integrations-title">Connect your accounts with each platform’s official sign-in</h2>
+                        <h2 id="integrations-title">
+                            Connect with each platform’s <em>own</em> sign-in
+                        </h2>
+                        <p className="lp-integrations__note">
+                            You choose what to allow when you connect, and KenganSocial uses that access only for the features you use. Disconnect any time: we revoke our access and delete the data that connection brought in.
+                            See our <Link to="/privacy">Privacy Policy</Link> and <Link to="/data-deletion">Data Deletion</Link> page.
+                        </p>
                     </header>
-                    <div className="lp-integrations">
+                    <ul className="lp-integrations">
                         {INTEGRATIONS.map((n, i) => (
-                            <article key={n.name} className="lp-integration" data-reveal style={{ '--delay': `${i * 90}ms` }}>
-                                <span className="lp-integration__icon">
-                                    <n.icon size={18} />
-                                </span>
-                                <h3>{n.name}</h3>
-                                <p>{n.text}</p>
-                            </article>
-                        ))}
-                    </div>
-                    <p className="lp-integrations__note" data-reveal>
-                        You choose what to allow when you connect, and KenganSocial uses that access only for the features you use. Disconnect any time: we revoke our access and delete the data that connection brought in.
-                        See our <Link to="/privacy">Privacy Policy</Link> and <Link to="/data-deletion">Data Deletion</Link> page.
-                    </p>
-                </section>
-
-                <section className="lp-section container">
-                    <header className="lp-section__head" data-reveal>
-                        <span className="lp-kicker">How it works</span>
-                        <h2>From one recording to a week of content in three steps</h2>
-                    </header>
-                    <ol className="lp-steps">
-                        {STEPS.map((s, i) => (
-                            <li key={s.title} className="lp-step" data-reveal style={{ '--delay': `${i * 120}ms` }}>
-                                <span className="lp-step__num">{i + 1}</span>
-                                <span className="lp-step__icon">
-                                    <s.icon size={20} />
-                                </span>
-                                <h3>{s.title}</h3>
-                                <p>{s.text}</p>
+                            <li key={n.name} className="lp-integration" data-reveal style={{ '--delay': `${i * 90}ms` }}>
+                                <PlatformLogo platform={n.platform} size={18} className="lp-integration__logo" />
+                                <div>
+                                    <h3>{n.name}</h3>
+                                    <p>{n.text}</p>
+                                </div>
                             </li>
                         ))}
-                    </ol>
+                    </ul>
                 </section>
 
+                <ScrollStory />
+
                 <section className="lp-section container">
-                    <header className="lp-section__head" data-reveal>
-                        <span className="lp-kicker">Everything in one place</span>
-                        <h2>Stop juggling five apps to post one video</h2>
+                    <header className="lp-section__head lp-section__head--split" data-reveal>
+                        <div>
+                            <span className="lp-kicker">Everything in one place</span>
+                            <h2>
+                                Stop juggling <em>five apps</em> to post one video
+                            </h2>
+                        </div>
+                        <p>Clips, captions, carousels, launch videos, scheduling and your inbox share one brand kit and one calendar.</p>
                     </header>
                     <div className="lp-bento">
                         {FEATURES.map((f, i) => (
                             <article key={f.id} className={`lp-feature ${f.wide ? 'is-wide' : ''}`} data-reveal style={{ '--delay': `${(i % 3) * 100}ms` }}>
                                 <FeatureArt id={f.id} />
                                 <div className="lp-feature__text">
-                                    <span className="lp-feature__icon">
-                                        <f.icon size={17} />
-                                    </span>
                                     <h3>{f.title}</h3>
                                     <p>{f.text}</p>
                                 </div>
@@ -496,15 +487,6 @@ export default function LandingPage() {
                     <div data-reveal style={{ '--delay': '120ms' }}>
                         <CaptionShowcase />
                     </div>
-                </section>
-
-                <section className="lp-stats container" aria-label="In numbers">
-                    {STATS.map((s, i) => (
-                        <div key={s.label} className="lp-stat" data-reveal style={{ '--delay': `${i * 90}ms` }}>
-                            <strong>{s.value}</strong>
-                            <span>{s.label}</span>
-                        </div>
-                    ))}
                 </section>
 
                 <section className="lp-section container">
@@ -559,7 +541,9 @@ export default function LandingPage() {
 
                 <section className="lp-final container" data-reveal>
                     <div className="lp-final__glow" aria-hidden="true" />
-                    <h2>Your next week of content is already recorded.</h2>
+                    <h2>
+                        Your next week of content is <em>already recorded.</em>
+                    </h2>
                     <p>Create a free account and turn your latest video into shorts today.</p>
                     {user ? (
                         <Link to="/dashboard" className="btn btn-primary btn-lg lp-cta-btn">

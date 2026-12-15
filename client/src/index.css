@@ -4,7 +4,7 @@
    Legacy variable and class names are kept so existing pages restyle without markup changes.
    =========================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap');
 
 /* ---------------------
    Tokens — Dark (default)
@@ -92,6 +92,8 @@
 
   --font-sans: 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  /* Display accent: one emphasised phrase per heading, never body text (Instrument Serif, SIL OFL). */
+  --font-serif: 'Instrument Serif', 'Iowan Old Style', Georgia, serif;
 
   --transition-fast: 120ms cubic-bezier(0.4, 0, 0.2, 1);
   --transition-base: 200ms cubic-bezier(0.4, 0, 0.2, 1);

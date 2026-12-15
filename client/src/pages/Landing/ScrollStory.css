@@ -1,0 +1,330 @@
+/* How it works: steps scroll past a pinned stage that changes with them (ScrollStory.jsx). */
+.lp-story {
+  --p: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: clamp(32px, 5vw, 72px);
+  padding-top: 120px;
+}
+
+.lp-story__head {
+  max-width: 460px;
+  margin-bottom: 8px;
+}
+
+.lp-story__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Each step holds the screen for a while, so the stage can play its part. */
+.lp-story__step {
+  min-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 440px;
+  padding-left: 22px;
+  border-left: 1px solid var(--border-primary);
+  opacity: 0.38;
+  transition: opacity 0.5s ease, border-color 0.5s ease;
+}
+
+.lp-story__step.is-active {
+  opacity: 1;
+  border-left-color: var(--accent-primary);
+}
+
+.lp-story__num {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.lp-story__step h3 {
+  margin: 10px 0 10px;
+  font-size: clamp(1.25rem, 2vw, 1.6rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.lp-story__step p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+/* ---------- Stage ---------- */
+.lp-story__stage-wrap {
+  position: relative;
+}
+
+.lp-story__stage {
+  position: sticky;
+  top: max(84px, calc(50vh - 300px));
+  height: min(600px, 72vh);
+  border-radius: 24px;
+  border: 1px solid var(--border-primary);
+  background:
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--text-primary) 6%, transparent), transparent 60%),
+    var(--bg-solid);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.lp-story__rail {
+  position: absolute;
+  inset: 18px 22px auto;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border-primary);
+  z-index: 3;
+}
+
+.lp-story__rail i {
+  display: block;
+  height: 100%;
+  width: calc(var(--p) * 100%);
+  border-radius: inherit;
+  background: var(--accent-primary);
+}
+
+.lp-story__media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 1: the recording, full width. 2: lifted, with a vertical crop tracking the speaker. 3: gone. */
+.lp-story__wide {
+  position: absolute;
+  left: 7%;
+  right: 7%;
+  top: 50%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 30px 60px -30px rgba(0, 0, 0, 0.6);
+  transform: translateY(-50%);
+  transition: transform 0.8s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.6s ease, filter 0.6s ease;
+}
+
+.lp-story[data-step='1'] .lp-story__wide {
+  transform: translateY(-68%) scale(0.86);
+}
+
+.lp-story[data-step='2'] .lp-story__wide {
+  transform: translateY(-90%) scale(0.6);
+  opacity: 0;
+  filter: blur(6px);
+}
+
+.lp-story__crop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 20%;
+  aspect-ratio: 9 / 16;
+  border: 2px solid #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+
+.lp-story[data-step='1'] .lp-story__crop {
+  opacity: 1;
+  animation: lpStoryTrack 5s cubic-bezier(0.6, 0, 0.3, 1) infinite;
+}
+
+@keyframes lpStoryTrack {
+  0%, 35% { left: 20%; }
+  50%, 85% { left: 54%; }
+  100% { left: 20%; }
+}
+
+/* 2: moments along the recording, each with its score. */
+.lp-story__timeline {
+  position: absolute;
+  left: 7%;
+  right: 7%;
+  bottom: 13%;
+  height: 74px;
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lp-story[data-step='1'] .lp-story__timeline {
+  opacity: 1;
+  transform: none;
+}
+
+.lp-story__track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  border-radius: 6px;
+  background: repeating-linear-gradient(90deg, var(--border-strong) 0 2px, transparent 2px 8px);
+}
+
+.lp-story__moment {
+  position: absolute;
+  bottom: 14px;
+  width: 96px;
+  transform: translateX(-50%) scale(0.8);
+  opacity: 0;
+  transition: opacity 0.4s ease calc(0.25s + var(--i) * 0.15s), transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) calc(0.25s + var(--i) * 0.15s);
+}
+
+.lp-story[data-step='1'] .lp-story__moment {
+  opacity: 1;
+  transform: translateX(-50%);
+}
+
+.lp-story__moment img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+}
+
+.lp-story__moment b {
+  position: absolute;
+  top: -10px;
+  right: -8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  color: var(--accent-contrast);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+/* 3: finished shorts, fanned out with their calendar slots. */
+.lp-story__shorts {
+  position: absolute;
+  inset: 54px 6% 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 2vw, 20px);
+  pointer-events: none;
+}
+
+.lp-story__short {
+  --tilt: calc((var(--i) - 1) * 5deg);
+  margin: 0;
+  width: min(31%, 170px);
+  opacity: 0;
+  transform: translateY(40px) rotate(var(--tilt)) scale(0.92);
+  transition: opacity 0.5s ease calc(var(--i) * 0.12s), transform 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 0.12s);
+}
+
+.lp-story[data-step='2'] .lp-story__short {
+  opacity: 1;
+  transform: translateY(calc((1 - var(--i)) * (var(--i) - 1) * -10px)) rotate(var(--tilt));
+}
+
+.lp-story__phone {
+  aspect-ratio: 9 / 16;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 3px solid #1c1c21;
+  box-shadow: 0 24px 50px -24px rgba(0, 0, 0, 0.7);
+  background: #000;
+}
+
+.lp-story__short figcaption {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.lp-story__short figcaption strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.lp-story__caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  margin: 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* ---------- Small screens: heading, then the pinned stage, then the steps ---------- */
+@media (max-width: 900px) {
+  .lp-story {
+    grid-template-columns: 1fr;
+    gap: 0;
+    padding-top: 84px;
+  }
+
+  .lp-story__text {
+    display: contents;
+  }
+
+  .lp-story__head {
+    order: 0;
+    margin-bottom: 20px;
+  }
+
+  .lp-story__stage-wrap {
+    order: 1;
+    position: sticky;
+    top: 72px;
+    z-index: 2;
+  }
+
+  .lp-story__stage {
+    position: relative;
+    top: 0;
+    height: min(46vh, 380px);
+  }
+
+  .lp-story__steps {
+    order: 2;
+  }
+
+  .lp-story__step {
+    min-height: 44vh;
+    justify-content: flex-start;
+    padding-top: 28px;
+    padding-bottom: 28px;
+  }
+
+  .lp-story__moment {
+    width: 70px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-story__step,
+  .lp-story__wide,
+  .lp-story__timeline,
+  .lp-story__moment,
+  .lp-story__short,
+  .lp-story__crop {
+    transition: none;
+  }
+
+  .lp-story[data-step='1'] .lp-story__crop {
+    animation: none;
+    left: 36%;
+  }
+}
