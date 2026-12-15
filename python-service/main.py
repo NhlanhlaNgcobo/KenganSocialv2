@@ -1733,14 +1733,21 @@ def _download_reference(url: str, output_dir: Path) -> Dict[str, Any]:
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
         raise ValueError("Live streams can't be used as a style reference.")
     duration = float(info.get("duration") or 0)
-    if duration and duration > MAX_REFERENCE_SECONDS:
-        raise ValueError(f"Style references can be up to {MAX_REFERENCE_SECONDS // 60} minutes long. Pick a shorter example of the style.")
+    # A long video's editing style shows in any stretch of it: measure the opening (hook, intro and
+    # the first minutes of the body) instead of refusing the link.
+    sampled = bool(duration and duration > MAX_REFERENCE_SECONDS)
     stem = f"ref_{re.sub(r'[^A-Za-z0-9_-]', '', str(info.get('id') or 'video'))[:40]}_{int(time.time())}"
+    extra: Dict[str, Any] = {}
+    if sampled:
+        from yt_dlp.utils import download_range_func
+
+        extra = {"download_ranges": download_range_func(None, [(0, MAX_REFERENCE_SECONDS)]), "force_keyframes_at_cuts": True}
     opts = _ytdlp_base(
         format="bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b",
         merge_output_format="mp4",
         outtmpl=str(output_dir / f"{stem}.%(ext)s"),
         max_filesize=600 * 1024 ** 2,
+        **extra,
     )
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.download([url])
@@ -1751,6 +1758,8 @@ def _download_reference(url: str, output_dir: Path) -> Dict[str, Any]:
         "path": str(files[0]),
         "title": info.get("title") or info.get("description", "")[:80] or "Reference video",
         "durationSec": duration or None,
+        # Set when only the opening of a long video was downloaded and measured.
+        "sampledSec": MAX_REFERENCE_SECONDS if sampled else None,
         "platform": (info.get("extractor_key") or info.get("extractor") or "").lower(),
         "uploader": info.get("uploader") or info.get("channel"),
     }

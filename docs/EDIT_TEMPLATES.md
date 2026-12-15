@@ -17,6 +17,8 @@
 
 The template combines the references: numbers by **median**, so one odd video doesn't skew it, and choices (ratio, font, uppercase and so on) by **majority**. A reference that fails (for example, a link the platform blocks) is reported and kept in the list to retry or upload instead; the others still go in.
 
+A link to a video longer than 10 minutes (`MAX_REFERENCE_SECONDS`) is no longer refused: only its first 10 minutes (hook, intro and the start of the body) are downloaded and measured.
+
 References are measured, then the video file is deleted; only the measurements and one small frame are kept.
 
 ## Changing one

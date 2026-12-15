@@ -40,6 +40,15 @@ function pythonError(error, what) {
     return new Error(`${what} failed: ${message}`);
 }
 
+/** A video title cut to about 40 characters at a word boundary, for naming a template after it. */
+export function shortTitle(title) {
+    const clean = String(title).replace(/\s+/g, ' ').trim();
+    if (clean.length <= 40) return clean;
+    const cut = clean.slice(0, 41);
+    const at = cut.lastIndexOf(' ');
+    return (at > 15 ? cut.slice(0, at) : clean.slice(0, 40)).replace(/[\s,;:!?(–-]+$/, '');
+}
+
 /** Deletes a reference video once measured, but only inside the import folder it was saved to. */
 export function removeReference(videoPath, outputDir) {
     if (!videoPath || !outputDir) return false;
@@ -120,7 +129,7 @@ export async function runStyleJob(ref, ctx) {
                     if ((snap.data().references || []).some((r) => r.id === reference.id)) return;
                     t.set(styleRef, withReference(snap.data(), reference, now()));
                 } else if (!snap.exists) {
-                    const name = cleanName(ctx.name) || (named.name && named !== measured ? named.name : '') || (source.title ? `${source.title.slice(0, 40)} style` : 'My template');
+                    const name = cleanName(ctx.name) || (named.name && named !== measured ? named.name : '') || (source.title ? `${shortTitle(source.title)} style` : 'My template');
                     t.set(styleRef, newTemplate({ id: styleRef.id, name, reference, createdBy: uid, now: now() }));
                 }
             });

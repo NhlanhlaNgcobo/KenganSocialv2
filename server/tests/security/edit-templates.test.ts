@@ -98,7 +98,10 @@ test('templates: a style saved before templates becomes a one-reference template
 });
 
 test('reference videos are deleted after measuring, but only inside the import folder', async () => {
-    const { removeReference } = await import('../../src/services/ai-edit/jobs.js');
+    const { removeReference, shortTitle } = await import('../../src/services/ai-edit/jobs.js');
+    // Templates named after a long video title are cut at a word, not mid-word.
+    assert.equal(shortTitle('I Trained ChatGPT on the Most Addictive Editing Style! (And It Worked)'), 'I Trained ChatGPT on the Most Addictive');
+    assert.equal(shortTitle('Short title'), 'Short title');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refs-'));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'other-'));
     try {
