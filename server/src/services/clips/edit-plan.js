@@ -113,8 +113,10 @@ export function applyApproval(plan, body, { words = [], layouts = {}, captionSty
         const d = byId.get(item.id);
         // Clips not mentioned keep their planned cut; only an explicit keep: false drops one.
         if (d && d.keep === false) continue;
-        const start = Number.isFinite(Number(d?.start)) ? Math.max(0, Math.min(duration, Number(d.start))) : item.start;
-        const end = Number.isFinite(Number(d?.end)) ? Math.max(0, Math.min(duration, Number(d.end))) : item.end;
+        // Only a real number changes a cut: null, '' or ' ' would otherwise become 0 and cut from the start.
+        const given = (v) => typeof v === 'number' && Number.isFinite(v);
+        const start = given(d?.start) ? Math.max(0, Math.min(duration, d.start)) : item.start;
+        const end = given(d?.end) ? Math.max(0, Math.min(duration, d.end)) : item.end;
         const label = item.title || `clip ${item.rank}`;
         if (end - start < MIN_CLIP_S) throw new PlanError(`“${label}” must be at least ${MIN_CLIP_S} seconds long.`);
         if (end - start > maxLength + 0.01) throw new PlanError(`“${label}” can be at most ${maxLength} seconds long.`);

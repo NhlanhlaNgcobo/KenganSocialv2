@@ -187,7 +187,8 @@ interface TimelineState {
      * Applies a generated edit (AI Edit) as one undo step: replaces the main track, and replaces
      * earlier caption and AI title tracks with the given text tracks. Other tracks are kept.
      */
-    applyGeneratedEdit: (main: MediaElement[], textTracks: { name: string; elements: TextElement[] }[]) => void;
+    /** Replaces the main track and the named text tracks; `music` replaces the audio track of that name. One undo step. */
+    applyGeneratedEdit: (main: MediaElement[], textTracks: { name: string; elements: TextElement[] }[], music?: { name: string; elements: MediaElement[] }) => void;
     /** Moves video and image clips from overlay tracks onto the main track (in time order). Returns how many moved. */
     moveOverlaysToMain: () => number;
     removeElementsForMedia: (mediaId: string) => void;
@@ -716,15 +717,18 @@ export const useTimelineStore = create<TimelineState>((set, get) => {
             set({ selected: [] });
         },
 
-        applyGeneratedEdit: (main, textTracks) => {
+        applyGeneratedEdit: (main, textTracks, music) => {
             get().pushHistory();
             const names = new Set(textTracks.map((t) => t.name));
             const isCaptionTrack = (t: TimelineTrack) => t.type === 'text' && t.elements.length > 0 && t.elements.every((e) => e.type === 'text' && e.isCaption);
             const kept = get()
                 .tracks.filter((t) => !(t.type === 'text' && (names.has(t.name) || isCaptionTrack(t))))
+                // Applying again replaces the earlier music bed instead of stacking a second one.
+                .filter((t) => !(music && t.type === 'audio' && t.name === music.name))
                 .map((t) => (t.isMain ? { ...t, elements: main } : t));
             const added = textTracks.filter((t) => t.elements.length).map((t) => ({ ...createTrack('text'), name: t.name, elements: t.elements }));
-            writeTracks([...added, ...kept]);
+            const musicTrack = music?.elements.length ? [{ ...createTrack('audio'), name: music.name, elements: music.elements }] : [];
+            writeTracks([...added, ...kept, ...musicTrack]);
             set({ selected: [] });
         },
 

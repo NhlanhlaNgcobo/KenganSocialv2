@@ -56,6 +56,8 @@ export const clipsApi = {
     fromUrl: (body) => apiClient('/clips/from-url', { method: 'POST', body }),
     /** Approves an edit plan: { clips: [{ id, keep, start, end, title, hook, caption, layout }], settings }. */
     approve: (id, body) => apiClient(`/clips/${encodeURIComponent(id)}/approve`, { method: 'POST', body }),
+    /** A 1-hour signed link to stream the project's source video (plan review previews). */
+    sourceLink: (id) => apiClient(`/clips/${encodeURIComponent(id)}/source-link`),
     list: () => apiClient('/clips'),
     get: (id) => apiClient(`/clips/${encodeURIComponent(id)}`),
     remove: (id) => apiClient(`/clips/${encodeURIComponent(id)}`, { method: 'DELETE' }),

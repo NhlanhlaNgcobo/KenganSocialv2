@@ -1,0 +1,12 @@
+/* Switcher for dashboard tabs that hold two views (ViewTabs.jsx). */
+.view-tabs {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    margin-bottom: 20px;
+    overflow-x: auto;
+}
+
+.view-tabs button {
+    white-space: nowrap;
+}

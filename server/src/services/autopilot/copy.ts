@@ -32,6 +32,12 @@ export function finalizeCopy(raw: { title?: unknown; description?: unknown; hash
     return { title: title.slice(0, 100), description, hashtags, source };
 }
 
+/** The clip finder's own title and caption, made ready to post. No AI call. */
+export function finderCopy(clip: ClipForCopy, credit = ''): ShortCopy {
+    const tags = String(clip.caption || '').match(/#[\p{L}\p{N}_]+/gu) || [];
+    return finalizeCopy({ title: clip.title, description: String(clip.caption || '').replace(/#[\p{L}\p{N}_]+/gu, ''), hashtags: tags }, credit, clip.title || '', 'finder');
+}
+
 export async function writeShortCopy(clip: ClipForCopy, { niche = '', credit = '' }: { niche?: string; credit?: string } = {}): Promise<ShortCopy> {
     const prompt = `Write the YouTube Shorts post for this clip${niche ? ` in the "${clean(niche, 60)}" niche` : ''}.
 Rules:
@@ -51,7 +57,6 @@ Transcript: ${clean(clip.transcript, 1500)}`;
         return finalizeCopy(out, credit, clip.title || '', 'ai');
     } catch {
         // Clip finder copy is already written for the platform; use it rather than fail the clip.
-        const tags = String(clip.caption || '').match(/#[\p{L}\p{N}_]+/gu) || [];
-        return finalizeCopy({ title: clip.title, description: String(clip.caption || '').replace(/#[\p{L}\p{N}_]+/gu, ''), hashtags: tags }, credit, clip.title || '', 'finder');
+        return finderCopy(clip, credit);
     }
 }

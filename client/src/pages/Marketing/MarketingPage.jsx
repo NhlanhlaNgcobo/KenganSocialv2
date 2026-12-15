@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { BarChart3, CheckCircle2, Circle, Globe, GraduationCap, Image as ImageIcon, LayoutGrid, Loader2, Megaphone, Palette, Swords, Wand2 } from 'lucide-react';
+import { BarChart3, CheckCircle2, Circle, Clapperboard, Globe, GraduationCap, Image as ImageIcon, LayoutGrid, Loader2, Megaphone, Palette, Swords, Wand2 } from 'lucide-react';
 import GuidedTutorial, { useTutorial } from '../../components/tutorial/GuidedTutorial';
 import { MARKETING_TUTORIAL } from '../../components/tutorial/marketingTutorial';
 import { useAuth } from '../../context/AuthContext';
@@ -17,6 +17,10 @@ import VideoAdStudio from './VideoAdStudio';
 import WebsiteSetup from './WebsiteSetup';
 import './Marketing.css';
 
+// Former dashboard tabs that now live here (loaded only when their tab is opened).
+const AdsPage = lazy(() => import('../AdsPage'));
+const LaunchPage = lazy(() => import('../Launch/LaunchPage'));
+
 /**
  * Marketing: the brand kit, references and voice that every piece of content is made from,
  * plus (in later phases) carousels, competitor research, website insights and paid ads.
@@ -28,19 +32,16 @@ const TABS = [
     { id: 'create', label: 'Create', icon: Wand2 },
     { id: 'image-ads', label: 'Image Ads', icon: ImageIcon },
     { id: 'video-ads', label: 'Video Ads', icon: Megaphone },
+    { id: 'launch', label: 'Launch video', icon: Clapperboard },
     { id: 'competitors', label: 'Competitors', icon: Swords },
     { id: 'website', label: 'Website', icon: Globe },
-    { id: 'ads', label: 'Ads', icon: Megaphone },
+    { id: 'ads', label: 'Meta Ads', icon: BarChart3 },
 ];
 
 const COMING = {
     website: {
         title: 'Website insights',
         text: 'Paste your website to get Google speed and SEO scores, real-visitor Core Web Vitals, an SEO checklist, broken links, your tech stack and a top-5 list of fixes, all tracked over time.',
-    },
-    ads: {
-        title: 'Paid ads',
-        text: 'Connect Meta and TikTok ad accounts to see spend, results, cost per result and ROAS by campaign, your best-performing ads, and an AI read-out of what to scale, pause or make next.',
     },
 };
 
@@ -125,6 +126,8 @@ export default function MarketingPage() {
             {data && tab === 'video-ads' ? <VideoAdStudio kit={data.kit} /> : null}
             {data && tab === 'competitors' ? <CompetitorsPanel go={go} /> : null}
 
+            {data && tab === 'launch' ? <LaunchPage /> : null}
+            {data && tab === 'ads' ? <AdsPage /> : null}
             {data && COMING[tab] ? <ComingNext {...COMING[tab]} onBrand={() => go('brand')} brandScore={data.completeness.score} /> : null}
         </div>
     );
@@ -188,15 +191,16 @@ function Overview({ data, go, onSetupDone, onMakeCarousels }) {
                     { id: 'create', icon: Wand2, title: 'Create carousels', text: 'On-brand slides from your website, a topic or text.', live: plan !== 'starter' },
                     { id: 'image-ads', icon: ImageIcon, title: 'Create image ads', text: 'Several angles to test, in every size, from a product photo. Ad text included.', live: plan !== 'starter' },
                     { id: 'video-ads', icon: Megaphone, title: 'Create video ads', text: 'Your product in 3D from your photos. Voiceover, music that fits, 10 to 25 seconds.', live: plan !== 'starter' },
+                    { id: 'launch', icon: Clapperboard, title: 'Launch video', text: 'A promo video for your product or site, built from your website.', live: plan !== 'starter' },
                     { id: 'competitors', icon: Swords, title: 'Competitors', text: 'Their live ads in one click, and a swipe file to recreate the best.', live: plan !== 'starter' },
                     { id: 'website', icon: Globe, title: 'Website insights', text: 'Speed, SEO and a top-5 fix list.' },
-                    { id: 'ads', icon: BarChart3, title: 'Paid ads', text: 'Meta and TikTok results in one view.' },
+                    { id: 'ads', icon: BarChart3, title: 'Meta Ads', text: 'Your Facebook and Instagram campaigns: results, pause, resume and budgets.', live: true },
                 ].map((c) => (
                     <button key={c.id} className="surface marketing-card" onClick={() => go(c.id)}>
                         <c.icon size={18} />
                         <strong>{c.title}</strong>
                         <span className="muted">{c.text}</span>
-                        <span className={`badge ${c.live ? 'badge-success' : ''}`}>{c.live ? 'Ready' : ['create', 'image-ads', 'video-ads', 'competitors'].includes(c.id) ? 'Nano plan and up' : 'Coming next'}</span>
+                        <span className={`badge ${c.live ? 'badge-success' : ''}`}>{c.live ? 'Ready' : ['create', 'image-ads', 'video-ads', 'launch', 'competitors'].includes(c.id) ? 'Nano plan and up' : 'Coming next'}</span>
                     </button>
                 ))}
             </div>

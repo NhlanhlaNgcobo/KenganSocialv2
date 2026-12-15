@@ -14,7 +14,9 @@ export interface RecipeShot {
 }
 const transition = (type: ClipTransition['type'], duration = 0.4): ClipTransition => ({ type, duration });
 const fx = (type: ClipEffect['type'], amount = 0.45): ClipEffect[] => [{ type, amount }];
-const common = { ratio: '9:16' as const, strategy: 'even' as const, clipSeconds: [1, 4] as [number, number], fill: true, framing: 'none' as const, captions: null, filter: 'none' as const };
+// Cuts between the signature accents: short, punchy and varied (8-20 frames), so no cut is a dead hard cut.
+const BETWEEN: ClipTransition[] = [transition('ks-whip-carry', 0.3), transition('flash', 0.2), transition('ks-focus-snap', 0.25), transition('zoomin', 0.3)];
+const common = { ratio: '9:16' as const, strategy: 'even' as const, clipSeconds: [1, 4] as [number, number], fill: true, framing: 'none' as const, captions: null, filter: 'none' as const, transitions: BETWEEN };
 
 export const TREND_TEMPLATES: AutoCutTemplate[] = [
     { ...common, id: 'ks-video-drop-switch', name: 'Drop Switch', description: 'A quiet setup, lens-cover reveal, three fast details and a held payoff. Assign before and after footage to the slots.', targetSeconds: 12, hookText: 'Same place. New energy.', recipe: [
@@ -58,5 +60,48 @@ export const TREND_TEMPLATES: AutoCutTemplate[] = [
     { ...common, id: 'ks-video-return-ticket', name: 'Return Ticket', description: 'A ten-second visual round trip that repeats the opening shot at the end. Adjust the final trim to match your movement for a loop.', targetSeconds: 10, recipe: [
         { label: 'Opening', seconds: 2, sourcePosition: 0 }, { label: 'Go', seconds: 2, transition: transition('ks-whip-carry') }, { label: 'Explore', seconds: 2, transition: transition('ks-elastic-pull') },
         { label: 'Return', seconds: 2, transition: transition('ks-crash-reveal') }, { label: 'Opening reprise', seconds: 2, sourcePosition: 0, repeatSource: 0 },
+    ] },
+    // Formats seen across TikTok/CapCut in late 2026. Shot lengths sit on half-second steps so
+    // "Cut on the beat" with your own song only nudges each cut a little.
+    { ...common, id: 'ks-video-photo-dump', name: 'Photo Dump', description: 'Twelve quick frames on the beat: photos or short clips, one per beat, with a held last frame. Best with "Cut on the beat" and your own song.', targetSeconds: 12, framing: 'kenburns', filter: 'film-warm', hookText: 'recent camera roll', recipe: [
+        ...Array.from({ length: 11 }, (_, i) => ({ label: `Frame ${i + 1}`, seconds: i < 4 ? 1 : 0.5 + (i % 2) * 0.5 })),
+        { label: 'Last frame', seconds: 3, transition: transition('fade', 0.5) },
+    ] },
+    { ...common, id: 'ks-video-day-in-my-life', name: 'Day in My Life', description: 'Morning to night in timestamped chapters: wake up, coffee, work, move, food, evening, lights out.', targetSeconds: 24, filter: 'film-warm', hookText: 'a day in my life', recipe: [
+        { label: 'Wake up', seconds: 3, title: '6:30 AM' }, { label: 'Coffee', seconds: 3, title: '7:00 AM' }, { label: 'Work', seconds: 4, title: '9:00 AM', transition: transition('slideleft', 0.4) },
+        { label: 'Move', seconds: 3, title: '12:30 PM' }, { label: 'Food', seconds: 3, title: '1:00 PM' }, { label: 'Evening', seconds: 4, title: '6:00 PM', transition: transition('ks-luma-bloom', 0.5) },
+        { label: 'Lights out', seconds: 4, title: '10:30 PM', transition: transition('fade', 0.6) },
+    ] },
+    { ...common, id: 'ks-video-grwm', name: 'Get Ready With Me', description: 'Talking GRWM: bare start, product steps in close-up while you keep talking, then the full look reveal.', targetSeconds: 25, framing: 'punch', hookText: 'get ready with me', recipe: [
+        { label: 'Bare start', seconds: 4, sourcePosition: 0 }, { label: 'Step 1 close-up', seconds: 4, sourcePosition: 0.2 }, { label: 'Step 2 close-up', seconds: 4, sourcePosition: 0.4 },
+        { label: 'Step 3 close-up', seconds: 4, sourcePosition: 0.6 }, { label: 'Final touches', seconds: 3, sourcePosition: 0.8 },
+        { label: 'The look', seconds: 6, transition: transition('ks-lens-cover', 0.5), effects: fx('ks-halation', 0.35), title: 'DONE' },
+    ] },
+    { ...common, id: 'ks-video-wearing-vs-styling', name: 'Wearing vs Styling', description: 'One piece, two ways: how most people wear it, then how you style it. Hard switch on the drop.', targetSeconds: 12, recipe: [
+        { label: 'Wearing it', seconds: 3, title: 'HOW THEY WEAR IT' }, { label: 'Detail', seconds: 1 },
+        { label: 'Styling it', seconds: 4, title: 'HOW I STYLE IT', transition: transition('ks-whip-carry', 0.3), effects: fx('ks-exposure-hit', 0.3) },
+        { label: 'Detail', seconds: 1 }, { label: 'Full look', seconds: 3, transition: transition('zoomin', 0.3) },
+    ] },
+    { ...common, id: 'ks-video-glow-up', name: 'Glow-Up Reveal', description: 'Before, a slow build, then a flash reveal on the drop. Works for transformations, renovations and progress checks.', targetSeconds: 14, hookText: 'wait for it', recipe: [
+        { label: 'Before', seconds: 3, title: 'BEFORE' }, { label: 'Build 1', seconds: 1.5 }, { label: 'Build 2', seconds: 1.5 }, { label: 'Build 3', seconds: 1 },
+        { label: 'After', seconds: 5, title: 'AFTER', transition: transition('flash', 0.2), effects: fx('ks-impact-shake', 0.4) },
+        { label: 'Side by side', seconds: 2, overlay: 'split' },
+    ] },
+    { ...common, id: 'ks-video-year-recap', name: 'A Random Day In…', description: 'Year recap, one clip per month with the month as a title. Twelve beats, warm film look.', targetSeconds: 24, filter: 'film-warm', hookText: 'a random day in every month', recipe: [
+        ...['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER']
+            .map((m, i) => ({ label: m[0] + m.slice(1).toLowerCase(), seconds: 2, title: m, ...(i === 6 ? { transition: transition('ks-tear-through', 0.5) } : {}) })),
+    ] },
+    { ...common, id: 'ks-video-slowmo-beat', name: 'Slow-Mo on the Drop', description: 'Normal speed build-up, then slow motion lands on the drop with an impact hit. Use 60 fps footage if you have it.', targetSeconds: 13, filter: 'drama', recipe: [
+        { label: 'Build 1', seconds: 1.5 }, { label: 'Build 2', seconds: 1.5 }, { label: 'Build 3', seconds: 1 },
+        { label: 'The drop', seconds: 5, speed: 0.4, transition: transition('flash', 0.2), effects: fx('ks-impact-shake', 0.5) },
+        { label: 'Back to speed', seconds: 2, speed: 1.5 }, { label: 'Hold', seconds: 2, speed: 0.6 },
+    ] },
+    { ...common, id: 'ks-video-item-by-item', name: 'Item by Item', description: 'Gift basket, haul or packing video: each item gets one beat and a label, then the full reveal.', targetSeconds: 15, hookText: 'everything inside', recipe: [
+        { label: 'Empty', seconds: 2 }, ...Array.from({ length: 6 }, (_, i) => ({ label: `Item ${i + 1}`, seconds: 1.5, title: `ITEM ${i + 1}` })),
+        { label: 'Full reveal', seconds: 4, transition: transition('ks-lens-cover', 0.5), effects: fx('ks-halation', 0.3) },
+    ] },
+    { ...common, id: 'ks-video-challenge-reps', name: 'Challenge Reps', description: 'Gym or calisthenics challenge: the setup, rep cuts on the beat with a counter, and the finish hold.', targetSeconds: 14, filter: 'drama', hookText: 'can you do this?', recipe: [
+        { label: 'Setup', seconds: 2 }, ...Array.from({ length: 8 }, (_, i) => ({ label: `Rep ${i + 1}`, seconds: 1, title: `${i + 1}` })),
+        { label: 'Finish', seconds: 4, speed: 0.6, transition: transition('ks-crash-reveal'), effects: fx('ks-impact-shake', 0.4) },
     ] },
 ];

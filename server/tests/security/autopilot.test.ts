@@ -151,3 +151,12 @@ test('autopilot pasted links: every YouTube link shape gives the video id; other
     ]) assert.equal(youtubeVideoId(url), 'dQw4w9WgXcQ', url);
     for (const url of ['https://vimeo.com/123', 'https://www.youtube.com/@channel', 'https://evil.example/watch?v=dQw4w9WgXcQ', 'dQw4w9WgXcQ', '']) assert.equal(youtubeVideoId(url), null, url);
 });
+
+test("autopilot: past the AI allowance the finder's copy is used, with no AI call", async () => {
+    const { finderCopy } = await import('../../src/services/autopilot/copy.ts');
+    const copy = finderCopy({ title: 'He lifted twice his weight', caption: 'Day 12 of the challenge #fitness #gym' }, 'Clip from X');
+    assert.equal(copy.source, 'finder');
+    assert.equal(copy.title, 'He lifted twice his weight');
+    assert.ok(copy.hashtags.includes('#fitness') && copy.hashtags.includes('#Shorts'));
+    assert.ok(copy.description.includes('Clip from X'), 'source credit kept');
+});

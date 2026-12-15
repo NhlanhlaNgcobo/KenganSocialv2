@@ -68,8 +68,16 @@ const definitions: [Category, string, string, string, RecipeShot[]][] = [
         shot('Path wide', 4), shot('Footsteps detail', 2), shot('Trees wide', 4), shot('Texture detail', 2), shot('People distant', 3), shot('Sunset wide', 5)]],
 ];
 
+/** The cuts between the accents: punchy for gym, soft for lifestyle, light movement for vlogs (8-20 frames). */
+const CATEGORY_TRANSITIONS: Record<Category, NonNullable<AutoCutTemplate['transitions']>> = {
+    gym: [{ type: 'flash', duration: 0.2 }, { type: 'ks-whip-carry', duration: 0.3 }, { type: 'ks-crash-reveal', duration: 0.3 }],
+    lifestyle: [{ type: 'fade', duration: 0.5 }, { type: 'smoothleft', duration: 0.5 }, { type: 'ks-luma-bloom', duration: 0.5 }],
+    vlog: [{ type: 'slideleft', duration: 0.35 }, { type: 'fade', duration: 0.35 }, { type: 'slideright', duration: 0.35 }],
+};
+
 export const CREATOR_TEMPLATES: AutoCutTemplate[] = definitions.map(([category, slug, name, description, recipe]) => ({
     id: `ks-${category}-${slug}`, category, name, description, recipe,
+    transitions: CATEGORY_TRANSITIONS[category],
     ratio: '9:16', strategy: 'even', clipSeconds: [1, 7], fill: true,
     framing: category === 'lifestyle' ? 'kenburns' : 'none', captions: null,
     filter: 'none', targetSeconds: recipe.reduce((sum, s) => sum + s.seconds, 0),

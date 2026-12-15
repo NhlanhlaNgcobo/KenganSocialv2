@@ -30,10 +30,14 @@ import { perfEnabled } from './lib/perf';
 
 /** Applies anything other pages queued for the editor (Content Studio upload, Trending template). */
 async function consumeHandoff(projectKey: string) {
-    const { file, words, viralClips } = useHandoffStore.getState().consume();
+    const { file, words, viralClips, segments } = useHandoffStore.getState().consume();
     if (file) {
         const [item] = await useMediaStore.getState().addFiles([file], projectKey);
-        if (item) {
+        if (item && segments?.length) {
+            // Already cut (an edit plan from Clips): the kept cuts go straight onto the main track.
+            useTimelineStore.getState().replaceMainTrackSegments(item.id, segments, item.duration);
+            useAiStore.getState().setSource(item.id);
+        } else if (item) {
             const timeline = useTimelineStore.getState();
             const main = timeline.tracks.find((t) => t.isMain);
             const start = main?.elements.reduce((end, el) => Math.max(end, getElementEnd(el)), 0) ?? 0;

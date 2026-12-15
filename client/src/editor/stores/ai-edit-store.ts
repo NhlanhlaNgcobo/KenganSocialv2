@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { aiEditApi, applyEditPlan, DEFAULT_EDIT_OPTIONS, waitForJob, type EditOptions, type EditPlan, type LearnTarget, type StyleProfile } from '../lib/ai-edit';
+import { aiEditApi, applyEditPlan, DEFAULT_EDIT_OPTIONS, DEFAULT_VLOG_FINISH, waitForJob, type EditOptions, type EditPlan, type LearnTarget, type StyleProfile, type VlogFinish } from '../lib/ai-edit';
 
 /** A reference waiting to be learned: a link or a file. */
 export type PendingReference = { url?: string; file?: File };
@@ -16,11 +16,17 @@ interface AiEditState {
     loadError: string | null;
     selectedId: string | null;
     footageId: string | null;
+    /** Vlog: more clips after footageId, in order; edited one by one and joined into one edit. */
+    extraFootageIds: string[];
+    /** Vlog: transitions between clips and a music bed, applied with the plan. */
+    finish: VlogFinish;
     options: EditOptions;
     analysis: Task;
     edit: Task;
     plan: EditPlan | null;
     planMediaId: string | null;
+    /** The footage a vlog plan was made from, in order (planMediaId is the first). */
+    planMediaIds: string[];
     controllers: { analysis: AbortController | null; edit: AbortController | null };
 
     openStudio: () => void;
@@ -28,6 +34,8 @@ interface AiEditState {
     load: () => Promise<void>;
     select: (id: string) => void;
     setFootage: (id: string | null) => void;
+    setExtraFootage: (ids: string[]) => void;
+    setFinish: (partial: Partial<VlogFinish>) => void;
     setOptions: (partial: Partial<EditOptions>) => void;
     analyze: (input: { url?: string; file?: File }) => Promise<void>;
     /** Template the builder adds references to (null: a new template). */
@@ -54,12 +62,15 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     loadError: null,
     selectedId: null,
     footageId: null,
+    extraFootageIds: [],
+    finish: DEFAULT_VLOG_FINISH,
     options: DEFAULT_EDIT_OPTIONS,
     analysis: IDLE,
     builderTarget: null,
     edit: IDLE,
     plan: null,
     planMediaId: null,
+    planMediaIds: [],
     controllers: { analysis: null, edit: null },
 
     openStudio: () => {
@@ -83,7 +94,9 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     },
 
     select: (selectedId) => set({ selectedId }),
-    setFootage: (footageId) => set({ footageId }),
+    setFootage: (footageId) => set((s) => ({ footageId, extraFootageIds: s.extraFootageIds.filter((id) => id !== footageId) })),
+    setExtraFootage: (extraFootageIds) => set({ extraFootageIds }),
+    setFinish: (partial) => set((s) => ({ finish: { ...s.finish, ...partial } })),
     setOptions: (partial) => set((s) => ({ options: { ...s.options, ...partial } })),
 
     analyze: async ({ url, file }) => {
@@ -162,24 +175,25 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     },
 
     runEdit: async () => {
-        const { footageId, selectedId, options, presets } = get();
+        const { footageId, extraFootageIds, selectedId, options, presets } = get();
+        const clipIds = footageId ? [footageId, ...extraFootageIds.filter((id) => id !== footageId)] : [];
         if (!footageId) throw new Error('Choose the footage to edit.');
         if (!selectedId) throw new Error('Choose a style.');
         get().controllers.edit?.abort();
         const controller = new AbortController();
         set((s) => ({ edit: { stage: 'Uploading your footage', progress: 1, error: null, running: true }, plan: null, controllers: { ...s.controllers, edit: controller } }));
         try {
-            const uploads = await useMediaStore.getState().ensureUploaded([footageId], (done, total) =>
+            const uploads = await useMediaStore.getState().ensureUploaded(clipIds, (done, total) =>
                 set({ edit: { stage: `Uploading your footage`, progress: Math.round((done / Math.max(1, total)) * 5), error: null, running: true } })
             );
             const isPreset = presets.some((p) => p.id === selectedId);
             const jobId = await aiEditApi.startEdit({
-                sourceUploadId: uploads[footageId],
+                ...(clipIds.length > 1 ? { sourceUploadIds: clipIds.map((id) => uploads[id]) } : { sourceUploadId: uploads[footageId] }),
                 ...(isPreset ? { presetId: selectedId } : { styleId: selectedId }),
                 options,
             });
             const job = await waitForJob(jobId, (j) => set({ edit: { stage: j.stage, progress: Math.max(5, j.progress), error: null, running: true } }), controller.signal);
-            set({ plan: job.plan || null, planMediaId: footageId, edit: IDLE });
+            set({ plan: job.plan || null, planMediaId: footageId, planMediaIds: clipIds, edit: IDLE });
         } catch (error) {
             const message = (error as Error).message;
             set({ edit: message === 'Cancelled' ? IDLE : { ...IDLE, error: message } });
@@ -191,10 +205,10 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     },
 
     apply: () => {
-        const { plan, planMediaId } = get();
+        const { plan, planMediaId, planMediaIds, finish } = get();
         if (!plan || !planMediaId) return;
-        applyEditPlan(plan, planMediaId);
+        applyEditPlan(plan, planMediaIds.length ? planMediaIds : planMediaId, finish);
     },
 
-    reset: () => set({ plan: null, planMediaId: null, edit: IDLE }),
+    reset: () => set({ plan: null, planMediaId: null, planMediaIds: [], edit: IDLE }),
 }));

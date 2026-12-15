@@ -173,8 +173,34 @@ export function withChanges(current, body = {}, now = new Date().toISOString()) 
     if (typeof body.name === 'string' && cleanName(body.name)) next.name = cleanName(body.name);
     if (typeof body.summary === 'string') next.customSummary = body.summary.replace(/\s+/g, ' ').trim().slice(0, 600) || null;
     const overrides = overridesFrom(body);
-    if (Object.keys(overrides).length) next.overrides = deepMerge(template.overrides || {}, overrides);
+    if (Object.keys(overrides).length) next.overrides = cleanOverrides(template, deepMerge(template.overrides || {}, overrides));
     return { ...next, ...templateProfile(next) };
+}
+
+/**
+ * Overrides as stored: only the fields sanitizeProfile keeps, with its cleaned values. The request is
+ * applied to the full learned profile and sanitised, then each requested field is read back from the
+ * result, so unknown keys are dropped and values are clamped and cut to size before they are saved.
+ */
+function cleanOverrides(template, requested) {
+    const merged = mergeReferences(template.references || []);
+    const clean = sanitizeProfile({ ...deepMerge(merged, requested), name: template.name, source: { type: 'template' } });
+    const pick = (want, got) => {
+        if (got === undefined) return undefined;
+        if (!want || typeof want !== 'object' || Array.isArray(want) || !got || typeof got !== 'object' || Array.isArray(got)) return got;
+        const out = {};
+        for (const key of Object.keys(want)) {
+            const value = pick(want[key], got[key]);
+            if (value !== undefined) out[key] = value;
+        }
+        return Object.keys(out).length ? out : undefined;
+    };
+    const out = {};
+    for (const key of PROFILE_KEYS) {
+        const value = requested[key] === undefined ? undefined : pick(requested[key], clean[key]);
+        if (value !== undefined) out[key] = value;
+    }
+    return out;
 }
 
 /** A copy saved as the next version ("Podcast" → "Podcast v2"), to change without losing the original. */

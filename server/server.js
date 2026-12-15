@@ -261,11 +261,11 @@ const server = app.listen(PORT, () => {
     // Scheduled posts publish through the BullMQ queue (src/queues/postQueue.ts); this re-queues
     // any pending post that is missing from it (e.g. saved while Redis was unreachable).
     if (backgroundJobs) startPostRecovery();
+    else console.log('[Jobs] BACKGROUND_JOBS=off: no post recovery, clip recovery, token refresh, trending or webhook jobs');
     if (backgroundJobs && autopilotEnabled()) {
         startAutopilotScheduler();
         console.log('[Autopilot] scheduler on (checks every 15 minutes)');
     }
-    else console.log('[Jobs] BACKGROUND_JOBS=off: no post recovery, clip recovery, token refresh, trending or webhook jobs');
 
     // Clip projects and free clips run in this process only: anything still running when the
     // process stopped was lost, so fail it now (with allowance and free-clip claim given back).

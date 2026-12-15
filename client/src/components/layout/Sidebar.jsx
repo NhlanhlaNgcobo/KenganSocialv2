@@ -6,15 +6,12 @@ import { useTheme } from '../../context/ThemeContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import {
     BadgeCheck,
-    Bot,
     Drama,
     BarChart3,
     Calendar,
     ChevronLeft,
     ChevronRight,
-    Clapperboard,
     CreditCard,
-    FileVideo,
     Film,
     Flame,
     Layers,
@@ -24,7 +21,6 @@ import {
     Megaphone,
     MessageCircle,
     Moon,
-    Repeat2,
     Scissors,
     Settings,
     Sparkles,
@@ -33,7 +29,6 @@ import {
     Users,
     X,
     Zap,
-    Target,
 } from 'lucide-react';
 import './Sidebar.css';
 import { KenganLogo } from '../brand/KenganLogo';
@@ -48,11 +43,8 @@ const NAV_GROUPS = [
         title: 'Make',
         items: [
             { label: 'Clips', icon: Film, path: '/dashboard/clips' },
-            { label: 'Autopilot', icon: Bot, path: '/dashboard/autopilot' },
             { label: 'Story Studio', icon: Drama, path: '/dashboard/story' },
             { label: 'Video editor', icon: Scissors, path: '/editor' },
-            { label: 'Repurpose', icon: Repeat2, path: '/dashboard/repurpose' },
-            { label: 'Launch video', icon: Clapperboard, path: '/dashboard/launch' },
             { label: 'AI writer', icon: Sparkles, path: '/dashboard/ai-tools' },
         ],
     },
@@ -61,7 +53,6 @@ const NAV_GROUPS = [
         items: [
             { label: 'Clients & approvals', icon: BadgeCheck, path: '/dashboard/clients', plans: APPROVAL_PLANS, tag: 'PRO' },
             { label: 'Calendar', icon: Calendar, path: '/dashboard/scheduler' },
-            { label: 'New post', icon: FileVideo, path: '/dashboard/content' },
             { label: 'Trending ideas', icon: Flame, path: '/dashboard/trending' },
             { label: 'Connections', icon: Link2, path: '/dashboard/connections' },
         ],
@@ -78,7 +69,6 @@ const NAV_GROUPS = [
         title: 'Grow',
         items: [
             { label: 'Marketing', icon: Megaphone, path: '/dashboard/marketing' },
-            { label: 'Meta Ads', icon: Target, path: '/dashboard/ads' },
         ],
     },
     {

@@ -16,6 +16,7 @@ import { jobs } from '../services/ai-edit/jobs.js';
 import { enqueueAiEdit } from '../services/jobs/ai-edit-queue';
 import { PRESETS, sanitizeProfile } from '../services/ai-edit/profile.js';
 import { asTemplate, cleanName, MAX_REFERENCES, MAX_TEMPLATES, newVersion, withChanges, withoutReference } from '../services/ai-edit/templates.js';
+import { MAX_VLOG_CLIPS } from '../services/ai-edit/vlog.js';
 import { COMING_SOON, aiFeature } from '../config/ai-features';
 
 /**
@@ -31,7 +32,8 @@ import { COMING_SOON, aiFeature } from '../config/ai-features';
  *  DELETE /api/ai-edit/styles/:id
  *
  * Saved styles are edit templates (services/ai-edit/templates.js): one or more references combined.
- *  POST   /api/ai-edit/edits                   { sourceUploadId, styleId | presetId, options } → { jobId }
+ *  POST   /api/ai-edit/edits                   { sourceUploadId | sourceUploadIds[] (a vlog: 2-12 clips, in order),
+ *                                                styleId | presetId, options } → { jobId }
  *  GET    /api/ai-edit/jobs/:id                progress; result (styleId or plan) when completed
  *
  * The footage is the editor's own upload (/api/video/manual-edit/upload). Reference videos are
@@ -243,8 +245,13 @@ router.post(
         const uid = (req as any).uid;
         const workspaceId = (req as any).workspaceId;
         const plan = (req as any).plan;
-        const videoPath = typeof req.body?.sourceUploadId === 'string' ? getUploadPath(req.body.sourceUploadId, uid) : null;
-        if (!videoPath) throw fail(400, 'Upload the footage first. If you already did, upload it again.');
+        // One clip, or a vlog: several clips edited in this order and joined into one edit.
+        const ids: unknown[] = Array.isArray(req.body?.sourceUploadIds) ? req.body.sourceUploadIds : [req.body?.sourceUploadId];
+        if (ids.length > MAX_VLOG_CLIPS) throw fail(400, `A vlog can join up to ${MAX_VLOG_CLIPS} clips.`);
+        if (new Set(ids).size !== ids.length) throw fail(400, 'Each clip can be used once.');
+        const videoPaths = ids.map((id) => (typeof id === 'string' ? getUploadPath(id, uid) : null));
+        if (!videoPaths.length || videoPaths.some((p) => !p)) throw fail(400, 'Upload the footage first. If you already did, upload it again.');
+        const videoPath = videoPaths[0] as string;
 
         let profile: any = null;
         if (typeof req.body?.styleId === 'string' && req.body.styleId) {
@@ -258,17 +265,21 @@ router.post(
         const options = normalizeOptions(req.body?.options);
 
         // Same limits as Clips: video length per plan, transcription hours, one render credit.
-        let seconds = 0;
-        try {
-            seconds = (await probe(videoPath)).duration || 0;
-        } catch {
-            throw fail(400, 'This file could not be read as a video. Try exporting it again as MP4.');
+        const durations: number[] = [];
+        for (const [i, p] of videoPaths.entries()) {
+            try {
+                durations.push((await probe(p as string)).duration || 0);
+            } catch {
+                throw fail(400, videoPaths.length > 1 ? `Clip ${i + 1} could not be read as a video. Try exporting it again as MP4.` : 'This file could not be read as a video. Try exporting it again as MP4.');
+            }
         }
+        // The plan's length limit and the charges apply to all the clips together.
+        const seconds = durations.reduce((a, b) => a + b, 0);
         const maxMinutes = maxSourceMinutes(workspaceId, plan);
         if (seconds / 60 > maxMinutes) {
             return res.status(402).json({
                 error: 'VIDEO_TOO_LONG',
-                message: `This video is ${Math.round(seconds / 60)} minutes long. Your plan edits footage up to ${maxMinutes} minutes. Trim it or upgrade.`,
+                message: `${videoPaths.length > 1 ? 'These clips are' : 'This video is'} ${Math.round(seconds / 60)} minutes long${videoPaths.length > 1 ? ' together' : ''}. Your plan edits footage up to ${maxMinutes} minutes. Trim it or upgrade.`,
                 upgradeUrl: '/dashboard/billing',
             });
         }
@@ -295,11 +306,12 @@ router.post(
             progress: 1,
             styleName: profile.name,
             options,
+            clips: videoPaths.length,
             createdAt: stamp,
             updatedAt: stamp,
         });
         try {
-            await enqueueAiEdit(ref.id, 'edit', { videoPath, profile, options, workspaceId, plan: mediaPlan(workspaceId, plan) });
+            await enqueueAiEdit(ref.id, 'edit', { videoPath, videoPaths, durations, profile, options, workspaceId, plan: mediaPlan(workspaceId, plan) });
         } catch {
             await ref.update({ status: 'failed', stage: 'Queue unavailable' });
             await refundUsage(workspaceId, plan, 'renders', renderUnits);

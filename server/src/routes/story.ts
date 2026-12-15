@@ -56,11 +56,31 @@ const forWriter = (assets: StoryAsset[], ids: unknown): MediaForWriter[] => {
 };
 const clean = (v: unknown, max: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
+// A render with no sign of life for this long was interrupted (e.g. the server restarted). Waiting
+// in the queue can legitimately take a while behind long clip jobs, so that limit is longer.
+const STALE_RENDER_MS = { queued: 2 * 60 * 60 * 1000, rendering: 30 * 60 * 1000 } as const;
+
 async function own(req: Request) {
     const ref = projects().doc(String(req.params.id));
     const snap = await ref.get();
     if (!snap.exists || snap.data()?.workspaceId !== (req as any).workspaceId) throw Object.assign(new Error('Project not found.'), { status: 404 });
-    return { ref, data: snap.data() as any };
+    let data = snap.data() as any;
+    const r = data.render;
+    const limit = r && STALE_RENDER_MS[r.status as keyof typeof STALE_RENDER_MS];
+    const lastSeen = Date.parse(r?.heartbeatAt || r?.startedAt || data.updatedAt || '');
+    if (limit && (!Number.isFinite(lastSeen) || Date.now() - lastSeen > limit)) {
+        const failed = { ...r, status: 'failed', progress: 0, error: 'This render was interrupted. Start it again.', refunded: true };
+        // Marked failed (and refunded) once, even if two requests notice it at the same time.
+        const claimed = await db.runTransaction(async (t) => {
+            const now = (await t.get(ref)).data()?.render;
+            if (now?.status !== r.status || now?.refunded) return false;
+            t.update(ref, { render: failed, updatedAt: new Date().toISOString() });
+            return true;
+        });
+        if (claimed) await refundUsage((req as any).workspaceId, (req as any).plan || 'starter', 'renders');
+        data = { ...data, render: failed };
+    }
+    return { ref, data };
 }
 
 async function charge(req: Request, units: number) {
@@ -218,10 +238,16 @@ router.post('/:id/review', requireEditor, planRateLimit(), route(async (req, res
     const { ref, data } = await own(req);
     if (!data.board) throw Object.assign(new Error('Wait for the draft first.'), { status: 409 });
     await charge(req, 1);
-    const library = await workspaceAssets((req as any).workspaceId);
-    const board = await reviewAndImprove(data.board, undefined, 80, forWriter(library, data.input?.assetIds));
-    await ref.update({ board, updatedAt: new Date().toISOString() });
-    res.json({ board });
+    try {
+        const library = await workspaceAssets((req as any).workspaceId);
+        const board = await reviewAndImprove(data.board, undefined, 80, forWriter(library, data.input?.assetIds));
+        await ref.update({ board, updatedAt: new Date().toISOString() });
+        res.json({ board });
+    } catch (err) {
+        // No review delivered, so the credit goes back (as /regenerate does).
+        await refundUsage((req as any).workspaceId, (req as any).plan || 'starter', 'aiCalls', 1);
+        throw err;
+    }
 }));
 
 router.post('/:id/render', requireEditor, route(async (req, res) => {
@@ -232,7 +258,8 @@ router.post('/:id/render', requireEditor, route(async (req, res) => {
     const plan = (req as any).plan || 'starter';
     const usage = await consumeUsage(workspaceId, plan, 'renders');
     if (!usage.ok) throw Object.assign(new Error(usage.body.message || 'Your video allowance is used up.'), { status: usage.status });
-    await ref.update({ render: { status: 'queued', progress: 0, stage: 'Waiting for the renderer', startedAt: new Date().toISOString() }, updatedAt: new Date().toISOString() });
+    const now = new Date().toISOString();
+    await ref.update({ render: { status: 'queued', progress: 0, stage: 'Waiting for the renderer', startedAt: now, heartbeatAt: now }, updatedAt: now });
     res.status(202).json({ status: 'queued' });
 
     const board = data.board;
@@ -241,7 +268,9 @@ router.post('/:id/render', requireEditor, route(async (req, res) => {
     const images = imageGenerationAvailable();
     let last = 0;
     enqueueClipJob(async () => {
-        await ref.update({ 'render.status': 'rendering' }).catch(() => {});
+        // Already given up on (interrupted and refunded) while it waited: don't render it for free.
+        if ((await ref.get()).data()?.render?.status !== 'queued') return;
+        await ref.update({ 'render.status': 'rendering', 'render.heartbeatAt': new Date().toISOString() }).catch(() => {});
         const result = await renderStory(board, {
             image: images ? async (prompt) => (await generateImage({ prompt, tier: 'free', aspect: '9:16' })).buffer : undefined,
             speech: voice ? async (text, voiceId) => (await createSpeech(text, voiceId)).audio : undefined,
@@ -256,7 +285,7 @@ router.post('/:id/render', requireEditor, route(async (req, res) => {
             onProgress: (f, stage) => {
                 if (Date.now() - last < 1500) return;
                 last = Date.now();
-                ref.update({ 'render.progress': Math.round(f * 100), 'render.stage': stage }).catch(() => {});
+                ref.update({ 'render.progress': Math.round(f * 100), 'render.stage': stage, 'render.heartbeatAt': new Date().toISOString() }).catch(() => {});
             },
         });
         const mediaUrl = await uploadLocalFile(result.path, `workspaces/${workspaceId}/story`, 'video/mp4');

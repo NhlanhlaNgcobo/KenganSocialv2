@@ -650,8 +650,8 @@
 
 .edit-plan__item {
     display: grid;
-    grid-template-columns: 150px minmax(0, 1fr);
-    gap: 16px;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 18px;
 }
 
 .edit-plan__item.is-dropped {
@@ -801,12 +801,72 @@
 .edit-plan__footer {
     position: sticky;
     bottom: 12px;
+    z-index: 5;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.18));
+    /* Solid, not glass: the clips scroll underneath it and must not show through. */
+    background: var(--bg-solid);
+    border: 1px solid var(--border-strong, var(--border-primary));
+    box-shadow: 0 -8px 24px -12px rgba(0, 0, 0, 0.35), var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.18));
+}
+
+/* Room under the last clip, so the sticky footer never sits on top of it. */
+.edit-plan__list {
+    padding-bottom: 8px;
+}
+
+.edit-plan__play {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    color: #fff;
+    cursor: pointer;
+}
+
+.edit-plan__play-icon {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(6px);
+    transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.edit-plan__play:hover .edit-plan__play-icon,
+.edit-plan__play:focus-visible .edit-plan__play-icon {
+    transform: scale(1.08);
+    background: rgba(0, 0, 0, 0.75);
+}
+
+.edit-plan__play:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: -2px;
+}
+
+.edit-plan__frame video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+}
+
+.edit-plan__preview-msg {
+    padding: 8px;
+    color: #fff;
+    font-size: 12px;
+    text-align: center;
 }
 
 .edit-plan__footer > div {

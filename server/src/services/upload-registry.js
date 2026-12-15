@@ -20,6 +20,9 @@ export class UploadRegistry {
         const entry = { filePath: this.mediaPath(filePath), ownerId };
         const target = path.join(this.root, `${id}.json`);
         const temp = path.join(this.root, `${id}.${randomUUID()}.tmp`);
+        // The folder lives in the OS temp dir, which the OS (or a cleanup tool) can empty while the
+        // server runs; recreate it instead of failing every upload until a restart.
+        fs.mkdirSync(this.root, { recursive: true });
         fs.writeFileSync(temp, JSON.stringify(entry), { mode: 0o600 });
         fs.renameSync(temp, target);
     }

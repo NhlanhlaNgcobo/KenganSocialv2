@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
-import { Check, ImageOff, Loader2, Scissors, Trash2, Undo2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ImageOff, Loader2, PencilLine, Play, Scissors, Trash2, Undo2 } from 'lucide-react';
 import { CAPTION_TEMPLATES, LAYOUTS } from './shorts-options';
-import { formatTime } from '../../lib/clips-api';
+import { clipsApi, formatTime } from '../../lib/clips-api';
 
 /**
  * Edit plan review: the moments a clip project proposes to cut, before anything is rendered.
@@ -22,14 +22,48 @@ function precise(seconds) {
     return `${m}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 }
 
-export default function EditPlanReview({ project, onApprove, onDiscard }) {
+/**
+ * @param localFile  the source file if it is still in this browser (plays instantly); otherwise the
+ *                   preview streams the server copy through a short-lived signed link
+ * @param onOpenInEditor  ({ segments }) => Promise: opens the source in the editor, cut to the kept clips
+ */
+export default function EditPlanReview({ project, onApprove, onDiscard, localFile = null, onOpenInEditor }) {
     const plan = project.editPlan;
     const [settings, setSettings] = useState(plan.settings);
     const [items, setItems] = useState(() =>
         plan.items.map((item) => ({ id: item.id, keep: true, start: item.start, end: item.end, title: item.title, hook: item.hook, caption: item.caption, layout: item.layout }))
     );
     const [busy, setBusy] = useState(false);
+    const [opening, setOpening] = useState(false);
     const [error, setError] = useState('');
+    const [previewId, setPreviewId] = useState(null);
+    const [source, setSource] = useState({ url: null, loading: false, error: '' });
+
+    // The local file's object URL is released when the review closes.
+    const localUrl = useMemo(() => (localFile ? URL.createObjectURL(localFile) : null), [localFile]);
+    useEffect(() => () => localUrl && URL.revokeObjectURL(localUrl), [localUrl]);
+
+    const play = async (id) => {
+        setPreviewId(id);
+        if (localUrl || source.url || source.loading) return;
+        setSource({ url: null, loading: true, error: '' });
+        try {
+            const { url } = await clipsApi.sourceLink(project.id);
+            setSource({ url, loading: false, error: '' });
+        } catch (err) {
+            setSource({ url: null, loading: false, error: err.message || 'The video could not be loaded.' });
+        }
+    };
+    const openInEditor = async () => {
+        setOpening(true);
+        setError('');
+        try {
+            await onOpenInEditor({ segments: kept.map((d) => ({ start: d.start, end: d.end, label: d.title || undefined })), sourceUrl: localUrl || source.url });
+        } catch (err) {
+            setError(err.message || 'Could not open the editor.');
+            setOpening(false);
+        }
+    };
 
     const update = (id, patch) => setItems((list) => list.map((d) => (d.id === id ? { ...d, ...patch } : d)));
     const kept = items.filter((d) => d.keep);
@@ -57,6 +91,12 @@ export default function EditPlanReview({ project, onApprove, onDiscard }) {
                         Here’s what will be cut. Nothing is rendered until you approve: drop clips you don’t want, trim them, and rewrite the opening text, titles
                         and captions.
                     </p>
+                    {project.planExpiresAt ? (
+                        <p className="muted">
+                            <strong>Approve by {new Date(project.planExpiresAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.</strong> After that
+                            the original video is cleared from the server and this plan can’t be cut.
+                        </p>
+                    ) : null}
                 </div>
                 <div className="edit-plan__settings">
                     <label className="field">
@@ -95,6 +135,9 @@ export default function EditPlanReview({ project, onApprove, onDiscard }) {
                         maxLength={plan.maxLength}
                         hookTitle={settings.hookTitle}
                         disabled={busy}
+                        previewing={previewId === item.id}
+                        onPlay={() => play(item.id)}
+                        source={localUrl ? { url: localUrl, loading: false, error: '' } : source}
                     />
                 ))}
             </ol>
@@ -106,9 +149,14 @@ export default function EditPlanReview({ project, onApprove, onDiscard }) {
                     {invalid ? <em className="edit-plan__bad"> · fix the highlighted lengths first</em> : null}
                 </span>
                 <div>
-                    <button className="btn btn-ghost btn-sm" onClick={onDiscard} disabled={busy}>
+                    <button className="btn btn-ghost btn-sm" onClick={onDiscard} disabled={busy || opening}>
                         <Trash2 size={14} /> Discard plan
                     </button>
+                    {onOpenInEditor ? (
+                        <button className="btn btn-secondary" onClick={openInEditor} disabled={busy || opening || !kept.length || invalid} title="Open the video in the editor, already cut to the kept clips">
+                            {opening ? <Loader2 size={16} className="spin" /> : <PencilLine size={16} />} Open in editor
+                        </button>
+                    ) : null}
                     <button className="btn btn-primary" onClick={approve} disabled={busy || !kept.length || invalid}>
                         {busy ? <Loader2 size={16} className="spin" /> : <Check size={16} />} Approve and make {kept.length} clip{kept.length === 1 ? '' : 's'}
                     </button>
@@ -118,7 +166,7 @@ export default function EditPlanReview({ project, onApprove, onDiscard }) {
     );
 }
 
-function PlanItem({ item, draft, onChange, duration, maxLength, hookTitle, disabled }) {
+function PlanItem({ item, draft, onChange, duration, maxLength, hookTitle, disabled, previewing, onPlay, source }) {
     const length = draft.end - draft.start;
     const badLength = length < MIN_S || length > maxLength;
     const changed = draft.start !== item.start || draft.end !== item.end;
@@ -151,7 +199,16 @@ function PlanItem({ item, draft, onChange, duration, maxLength, hookTitle, disab
     return (
         <li className={`surface edit-plan__item ${draft.keep ? '' : 'is-dropped'}`}>
             <div className="edit-plan__frame">
-                {item.frame ? <img src={item.frame} alt="" /> : <ImageOff size={20} />}
+                {previewing ? (
+                    <ClipPreview source={source} start={draft.start} end={draft.end} />
+                ) : (
+                    <button type="button" className="edit-plan__play" onClick={onPlay} aria-label={`Play clip ${item.rank}, ${formatTime(draft.start)} to ${formatTime(draft.end)}`}>
+                        {item.frame ? <img src={item.frame} alt="" /> : <ImageOff size={20} />}
+                        <span className="edit-plan__play-icon" aria-hidden="true">
+                            <Play size={18} fill="currentColor" />
+                        </span>
+                    </button>
+                )}
                 <span className="edit-plan__rank">#{item.rank}</span>
                 {Number.isFinite(item.score) ? (
                     <span className="edit-plan__score" title="Editorial estimate, not a prediction of views">
@@ -227,6 +284,36 @@ function PlanItem({ item, draft, onChange, duration, maxLength, hookTitle, disab
                 </div>
             </div>
         </li>
+    );
+}
+
+/** Plays the source from the clip's start and stops at its end; follows trims while open. */
+function ClipPreview({ source, start, end }) {
+    const ref = useRef(null);
+    useEffect(() => {
+        const v = ref.current;
+        if (v && v.readyState >= 1 && (v.currentTime < start || v.currentTime > end)) v.currentTime = start;
+    }, [start, end]);
+    if (source.error) return <span className="edit-plan__preview-msg">{source.error}</span>;
+    if (!source.url) return <Loader2 size={20} className="spin" aria-label="Loading video" />;
+    return (
+        <video
+            ref={ref}
+            src={source.url}
+            controls
+            autoPlay
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+                e.currentTarget.currentTime = start;
+            }}
+            onTimeUpdate={(e) => {
+                if (e.currentTarget.currentTime >= end) {
+                    e.currentTarget.pause();
+                    e.currentTarget.currentTime = start;
+                }
+            }}
+        />
     );
 }
 
