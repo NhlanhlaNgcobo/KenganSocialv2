@@ -1,0 +1,321 @@
+/* Podcasts & interviews: template picker → recording → editor. Uses the dashboard tokens. */
+
+.pod-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 28px;
+  align-items: start;
+}
+
+.pod-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pod-step span {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.pod-card {
+  display: flex;
+  gap: 14px;
+  padding: 14px;
+  text-align: left;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.pod-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.pod-card:focus-visible {
+  outline: 2px solid var(--border-accent);
+  outline-offset: 2px;
+}
+
+.pod-card.is-active {
+  border-color: var(--border-accent);
+  background: var(--bg-tertiary);
+}
+
+.pod-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pod-card__body strong {
+  font-size: 0.95rem;
+  color: var(--text-primary);
+}
+
+.pod-card__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pod-card__tags span {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-primary);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+
+.pod-card__summary {
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+/* Frame drawing: faces as circles, the talking one lit, captions as a bar. */
+.pod-frame {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-inset);
+}
+
+.pod-frame--tall {
+  width: 58px;
+  height: 103px;
+}
+
+.pod-frame--wide {
+  width: 92px;
+  height: 52px;
+  align-self: flex-start;
+}
+
+.pod-face {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.45;
+}
+
+.pod-face.is-talking {
+  background: var(--text-primary);
+  opacity: 1;
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+/* Follows the speaker: the shot cuts between two people in turn. */
+.pod-frame--track .pod-face,
+.pod-frame--auto .pod-face {
+  top: 30%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin-left: -13px;
+  background: var(--text-primary);
+  opacity: 0;
+  animation: podSwap 4s steps(1, end) infinite;
+}
+
+.pod-frame--wide.pod-frame--track .pod-face,
+.pod-frame--wide.pod-frame--auto .pod-face {
+  top: 18%;
+  width: 20px;
+  height: 20px;
+  margin-left: -10px;
+}
+
+.pod-frame--track .pod-face--b,
+.pod-frame--auto .pod-face--b {
+  background: var(--text-secondary);
+  animation-delay: -2s;
+}
+
+@keyframes podSwap {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+.pod-frame--split {
+  display: flex;
+  flex-direction: column;
+}
+
+.pod-frame__half {
+  position: relative;
+  flex: 1;
+}
+
+.pod-frame__half + .pod-frame__half {
+  border-top: 1px solid var(--border-strong);
+}
+
+.pod-frame__half .pod-face {
+  top: 50%;
+  left: 50%;
+  margin: -9px 0 0 -9px;
+}
+
+.pod-frame__caption {
+  position: absolute;
+  left: 20%;
+  right: 20%;
+  bottom: 22%;
+  height: 4px;
+  border-radius: 2px;
+  background: #facc15;
+  opacity: 0.85;
+}
+
+.pod-frame--split .pod-frame__caption {
+  bottom: auto;
+  top: calc(50% - 2px);
+}
+
+.pod-side {
+  position: sticky;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pod-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  text-align: center;
+  cursor: pointer;
+}
+
+.pod-drop:hover {
+  border-color: var(--border-accent);
+  background: var(--bg-hover);
+}
+
+.pod-drop strong {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pod-drop span {
+  font-size: 0.8rem;
+}
+
+.pod-open {
+  justify-content: center;
+  width: 100%;
+}
+
+.pod-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.pod-tips {
+  padding: 14px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+}
+
+.pod-tips h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+}
+
+.pod-tips ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-left: 16px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.pod-tips li svg {
+  vertical-align: -2px;
+}
+
+.pod-loading,
+.pod-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+}
+
+@media (max-width: 960px) {
+  .pod-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .pod-side {
+    position: static;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pod-frame--track .pod-face--a,
+  .pod-frame--auto .pod-face--a {
+    animation: none;
+    opacity: 1;
+  }
+
+  .pod-frame--track .pod-face--b,
+  .pod-frame--auto .pod-face--b {
+    animation: none;
+  }
+}

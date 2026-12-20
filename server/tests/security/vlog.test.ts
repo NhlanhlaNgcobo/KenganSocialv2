@@ -77,3 +77,16 @@ test('vlog: B-roll and sound effects from every clip move onto the joined timeli
     assert.equal(v.summary.split, 2);
     assert.equal(v.summary.fit, 1);
 });
+
+test('vlog: no clip limit, and a long vlog still lands near its target length', () => {
+    const options = { hook: true, mode: 'highlights', targetSeconds: 60 };
+    const durations = Array.from({ length: 40 }, () => 15);
+    const per = durations.map((_, i) => clipOptions(options, i, durations));
+    assert.equal(per.length, 40);
+    assert.ok(per.every((o: any) => o.targetSeconds === 3), 'each of 40 clips gets the 3 s floor');
+    assert.ok(per.reduce((n: number, o: any) => n + o.targetSeconds, 0) <= 120, 'the floor no longer multiplies the target');
+    const plans = durations.map(() => ({ duration: 3, sourceDuration: 15, pieces: [{ start: 0, end: 3, outStart: 0 }], captions: { items: [] }, titles: [], summary: {} }));
+    const v = combinePlans(plans);
+    assert.equal(v.clipStarts.length, 39);
+    assert.equal(v.pieces[39].source, 39);
+});

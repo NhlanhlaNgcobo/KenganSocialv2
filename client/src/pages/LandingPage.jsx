@@ -41,6 +41,9 @@ const NETWORKS = [
     { icon: Youtube, label: 'YouTube Shorts' },
     { icon: Facebook, label: 'Facebook' },
 ];
+// The strip scrolls by half its width, so each half must be wider than the widest screen:
+// four rounds of the networks per half (about 3000 px), then the same again.
+const MARQUEE = Array.from({ length: 8 }, () => NETWORKS).flat();
 
 /** What each account connection does: platform reviewers check the site explains it. */
 const INTEGRATIONS = [
@@ -392,7 +395,7 @@ export default function LandingPage() {
                 <section className="lp-marquee" aria-label="Networks you can post to">
                     <p>Post to</p>
                     <div className="lp-marquee__track">
-                        {[...NETWORKS, ...NETWORKS].map((n, i) => (
+                        {MARQUEE.map((n, i) => (
                             <span key={`${n.label}-${i}`} className="lp-marquee__item" aria-hidden={i >= NETWORKS.length ? 'true' : undefined}>
                                 <n.icon size={18} /> {n.label}
                             </span>

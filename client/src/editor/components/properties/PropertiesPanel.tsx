@@ -640,9 +640,40 @@ function EffectsSection({ el, commit, update }: { el: MediaElement; commit: (p: 
         commit({ effects: has(type) ? effects.filter((e) => e.type !== type) : [...effects, { type, amount: 0.5 }] });
     };
     const setAmount = (type: EffectType, amount: number) => update({ effects: effects.map((e): ClipEffect => (e.type === type ? { ...e, amount } : e)) });
+    // Cuts of the same video carrying effects (templates and AI Edit add them to many pieces).
+    const tracks = useTimelineStore((s) => s.tracks);
+    const withEffects = tracks.reduce((n, t) => n + t.elements.filter((e) => e.type === 'media' && e.mediaId === el.mediaId && ((e as MediaElement).effects?.length || 0) > 0).length, 0);
+    const removeEverywhere = () => {
+        const timeline = useTimelineStore.getState();
+        timeline.pushHistory();
+        let n = 0;
+        for (const t of timeline.tracks)
+            for (const e of t.elements)
+                if (e.type === 'media' && e.mediaId === el.mediaId && ((e as MediaElement).effects?.length || 0) > 0) {
+                    timeline.updateElement(t.id, e.id, { effects: [] }, false);
+                    n += 1;
+                }
+        useUiStore.getState().notify(`Effects removed from ${n} clip${n === 1 ? '' : 's'}. Undo with Ctrl+Z.`, 'success');
+    };
     return (
         <section className="ke-props-section">
-            <h4>Effects</h4>
+            <div className="ke-props-head">
+                <h4>Effects</h4>
+                {effects.length || withEffects > (effects.length ? 1 : 0) ? (
+                    <div className="ke-inline">
+                        {effects.length ? (
+                            <button className="ke-chip" onClick={() => commit({ effects: [] })} title="Take every effect off this clip">
+                                Remove all
+                            </button>
+                        ) : null}
+                        {withEffects > 1 || (withEffects === 1 && !effects.length) ? (
+                            <button className="ke-chip" onClick={removeEverywhere} title="Take effects off every cut of this video">
+                                Remove from all {withEffects} clips
+                            </button>
+                        ) : null}
+                    </div>
+                ) : null}
+            </div>
             <div className="ke-chip-row">
                 {EFFECTS.map((fx) => (
                     <button key={fx.type} className={`ke-chip ${has(fx.type) ? 'is-active' : ''}`} onClick={() => toggle(fx.type)} title={fx.description}>

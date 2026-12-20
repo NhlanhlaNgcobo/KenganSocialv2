@@ -307,11 +307,23 @@ export function StylePanel() {
                     ))}
                 </div>
             ) : null}
+            {presets.some((s) => s.category === 'podcast') ? (
+                <div className="aie-list">
+                    <h5>Podcasts & interviews</h5>
+                    {presets
+                        .filter((s) => s.category === 'podcast')
+                        .map((s) => (
+                            <StyleItem key={s.id} style={s} selected={selectedId === s.id} onSelect={() => select(s.id)} />
+                        ))}
+                </div>
+            ) : null}
             <div className="aie-list">
                 <h5>Built-in styles</h5>
-                {presets.map((s) => (
-                    <StyleItem key={s.id} style={s} selected={selectedId === s.id} onSelect={() => select(s.id)} />
-                ))}
+                {presets
+                    .filter((s) => s.category !== 'podcast')
+                    .map((s) => (
+                        <StyleItem key={s.id} style={s} selected={selectedId === s.id} onSelect={() => select(s.id)} />
+                    ))}
             </div>
         </section>
     );

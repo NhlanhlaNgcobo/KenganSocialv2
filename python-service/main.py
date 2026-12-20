@@ -174,6 +174,12 @@ class TranscribeRequest(BaseModel):
     jobId: str
     workspaceId: str
     plan: str = "creator"
+    # Spoken language as a Whisper code ("en", "af"…). None detects it from the first 30 s.
+    language: Optional[str] = None
+
+
+# Live transcription progress per job (0..1 of the audio done), read by the API while it waits.
+TRANSCRIBE_PROGRESS: Dict[str, Dict[str, float]] = {}
 
 
 class AnalyzeViralRequest(BaseModel):
@@ -511,13 +517,14 @@ def get_whisper_model(plan: str):
     return WHISPER_MODELS[model_name]
 
 
-def local_transcribe(audio_path: Path, plan: str) -> Dict[str, Any]:
+def local_transcribe(audio_path: Path, plan: str, language: Optional[str] = None, job_id: Optional[str] = None) -> Dict[str, Any]:
     model = get_whisper_model(plan)
     if model is None:
         return {"words": [], "highlights": [], "speakers": [], "duration_seconds": 0.0}
 
     options = dict(word_timestamps=True, vad_filter=True, beam_size=1, condition_on_previous_text=False)
-    forced = os.getenv("WHISPER_LANGUAGE") or None
+    # The language chosen for this video wins; then a server-wide WHISPER_LANGUAGE; else detect.
+    forced = language or os.getenv("WHISPER_LANGUAGE") or None
     segments, info = model.transcribe(str(audio_path), language=forced, **options)
     # Language detection guesses from the first 30 s; music or noise there can make it pick the
     # wrong language (a SA podcast detected as Yoruba at 49%), which ruins the whole transcript.
@@ -529,7 +536,12 @@ def local_transcribe(audio_path: Path, plan: str) -> Dict[str, Any]:
 
     words: List[Dict[str, Any]] = []
     segment_summaries: List[Dict[str, Any]] = []
+    total = float(getattr(info, "duration", 0.0) or 0.0)
+    started = time.monotonic()
     for segment in segments:
+        # Segments arrive as they are decoded: report how far through the audio we are.
+        if job_id and total > 0:
+            TRANSCRIBE_PROGRESS[job_id] = {"fraction": min(1.0, float(segment.end) / total), "elapsed": time.monotonic() - started}
         segment_words = getattr(segment, "words", None) or []
         if segment_words:
             for word in segment_words:
@@ -1104,16 +1116,29 @@ async def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
             update_job(req.jobId, {"progress": 30})
 
             provider = DEFAULT_TRANSCRIPTION_PROVIDER
+            language = (req.language or "").strip().lower()
+            language = language if re.fullmatch(r"[a-z]{2,3}", language) else None
             if provider == "assemblyai":
                 transcription = await assemblyai_transcribe(audio_path, req.jobId)
             else:
-                transcription = await asyncio.to_thread(local_transcribe, audio_path, req.plan)
+                TRANSCRIBE_PROGRESS[req.jobId] = {"fraction": 0.0, "elapsed": 0.0}
+                transcription = await asyncio.to_thread(local_transcribe, audio_path, req.plan, language, req.jobId)
             transcription["transcriptionProvider"] = provider
 
             update_job(req.jobId, {"status": "completed", "progress": 100})
             return transcription
         finally:
+            TRANSCRIBE_PROGRESS.pop(req.jobId, None)
             cleanup(video_path, audio_path)
+
+
+@app.get("/process/transcribe-progress/{job_id}")
+async def transcribe_progress(job_id: str):
+    """How far a running local transcription is (0..1 of the audio) and seconds spent; 404 when not running."""
+    progress = TRANSCRIBE_PROGRESS.get(job_id)
+    if progress is None:
+        raise HTTPException(404, detail="Not transcribing")
+    return progress
 
 
 @app.post("/process/analyze-viral")

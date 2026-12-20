@@ -6,6 +6,8 @@
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 const BASE = `${API_URL}/video/manual-edit/resumable`;
 const RETRIES = 5;
+/** Chunk uploads at once (2 MB each): enough to fill the line, few enough for slow mobile data. */
+const PARALLEL_CHUNKS = 4;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function headers(extra = {}) {
@@ -84,13 +86,22 @@ export async function resumableUpload(file, onProgress = () => {}, signal) {
     const report = () => onProgress(Math.min(99, Math.round((done.size / count) * 100)));
     report();
 
-    for (let index = 0; index < count; index += 1) {
-        if (done.has(index)) continue;
-        const chunk = file.slice(index * chunkBytes, Math.min(file.size, (index + 1) * chunkBytes));
-        await withRetry(() => call(`${BASE}/${id}/${index}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk, signal }), signal);
-        done.add(index);
-        report();
-    }
+    // Several chunks in flight at once: one at a time spent most of each request waiting on the
+    // round trip (a 690 MB phone video took minutes even on localhost). The server stores each
+    // chunk by its index, so the order they arrive in does not matter.
+    const pending = [];
+    for (let index = 0; index < count; index += 1) if (!done.has(index)) pending.push(index);
+    const worker = async () => {
+        while (pending.length) {
+            if (signal?.aborted) throw cancelled();
+            const index = pending.shift();
+            const chunk = file.slice(index * chunkBytes, Math.min(file.size, (index + 1) * chunkBytes));
+            await withRetry(() => call(`${BASE}/${id}/${index}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk, signal }), signal);
+            done.add(index);
+            report();
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL_CHUNKS, pending.length) }, worker));
 
     const result = await withRetry(() => call(`${BASE}/${id}/complete`, { method: 'POST', signal }), signal);
     remember(file, null);

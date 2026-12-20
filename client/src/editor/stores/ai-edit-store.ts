@@ -1,9 +1,47 @@
 import { create } from 'zustand';
-import { aiEditApi, applyEditPlan, DEFAULT_EDIT_OPTIONS, DEFAULT_VLOG_FINISH, waitForJob, type EditOptions, type EditPlan, type LearnTarget, type StyleProfile, type VlogFinish } from '../lib/ai-edit';
+import { aiEditApi, applyEditPlan, DEFAULT_EDIT_OPTIONS, rememberedLanguage, DEFAULT_VLOG_FINISH, waitForJob, type EditOptions, type EditPlan, type LearnTarget, type StyleProfile, type VlogFinish } from '../lib/ai-edit';
 
 /** A reference waiting to be learned: a link or a file. */
 export type PendingReference = { url?: string; file?: File };
 import { useMediaStore } from './media-store';
+import { useProjectStore } from './project-store';
+import { useTimelineStore } from './timeline-store';
+import { usePlaybackStore } from './playback-store';
+import type { AspectRatio, TimelineTrack } from '../types';
+
+/** The timeline as it was before a previewed edit, so Discard can put it back exactly. */
+type PreviewSnapshot = { tracks: TimelineTrack[]; ratio: AspectRatio; backgroundColor: string };
+
+/**
+ * The AI Edit job running for this project, kept on the device so a crashed or refreshed tab can
+ * pick the result up again (the edit keeps running on the server either way). Cleared once the
+ * edit is applied, reset, cancelled or failed; forgotten after a day.
+ */
+type PendingEdit = { jobId: string; clipIds: string[]; at: number };
+const pendingKey = () => {
+    const key = useProjectStore.getState().projectKey;
+    return key ? `ke-aiedit-pending:${key}` : null;
+};
+function savePending(pending: PendingEdit | null) {
+    const key = pendingKey();
+    if (!key) return;
+    try {
+        if (pending) localStorage.setItem(key, JSON.stringify(pending));
+        else localStorage.removeItem(key);
+    } catch {
+        /* storage blocked: resuming is not available, the edit still works */
+    }
+}
+function readPending(): PendingEdit | null {
+    const key = pendingKey();
+    if (!key) return null;
+    try {
+        const p = JSON.parse(localStorage.getItem(key) || 'null');
+        return p && typeof p.jobId === 'string' && Array.isArray(p.clipIds) && Date.now() - p.at < 24 * 3600 * 1000 ? p : null;
+    } catch {
+        return null;
+    }
+}
 
 type Task = { stage: string; progress: number; error: string | null; running: boolean; code?: string };
 const IDLE: Task = { stage: '', progress: 0, error: null, running: false };
@@ -20,6 +58,10 @@ interface AiEditState {
     extraFootageIds: string[];
     /** Vlog: transitions between clips and a music bed, applied with the plan. */
     finish: VlogFinish;
+    /** Optional: clips follow the time they were filmed (morning, midday, evening…). */
+    sequenced: boolean;
+    /** Scene per clip id, from sequenceClips. */
+    clipScenes: Record<string, string | null>;
     options: EditOptions;
     analysis: Task;
     edit: Task;
@@ -36,6 +78,8 @@ interface AiEditState {
     setFootage: (id: string | null) => void;
     setExtraFootage: (ids: string[]) => void;
     setFinish: (partial: Partial<VlogFinish>) => void;
+    /** Story order: keep the clips in the order they were filmed, and remember each clip's scene. */
+    setSequence: (sequenced: boolean, scenes?: Record<string, string | null>) => void;
     setOptions: (partial: Partial<EditOptions>) => void;
     analyze: (input: { url?: string; file?: File }) => Promise<void>;
     /** Template the builder adds references to (null: a new template). */
@@ -49,8 +93,19 @@ interface AiEditState {
     removeStyle: (id: string) => Promise<void>;
     updateStyle: (id: string, patch: Partial<StyleProfile>) => Promise<void>;
     runEdit: () => Promise<void>;
+    /** Picks up this project's AI Edit job after a crash or refresh (see savePending). */
+    resume: () => Promise<void>;
+    /** Loads a finished edit (from the recent list) for the chosen footage, if it was made from it. */
+    recover: (jobId: string) => Promise<void>;
     cancelEdit: () => void;
     apply: () => Promise<string[]>;
+    /** The edit on the timeline for a look before keeping it (Keep / Discard). */
+    preview: PreviewSnapshot | null;
+    /** Puts the edit on the timeline, closes the studio and plays it from the start. */
+    startPreview: () => Promise<string[]>;
+    keepPreview: () => void;
+    /** Puts the timeline back as it was; `reopen` shows the studio again to change options. */
+    discardPreview: (reopen?: boolean) => void;
     reset: () => void;
 }
 
@@ -64,7 +119,9 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     footageId: null,
     extraFootageIds: [],
     finish: DEFAULT_VLOG_FINISH,
-    options: DEFAULT_EDIT_OPTIONS,
+    sequenced: false,
+    clipScenes: {},
+    options: { ...DEFAULT_EDIT_OPTIONS, language: rememberedLanguage() },
     analysis: IDLE,
     builderTarget: null,
     edit: IDLE,
@@ -76,6 +133,8 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     openStudio: () => {
         set({ open: true });
         if (!get().loaded) get().load();
+        // A tab that crashed or was refreshed mid-edit: pick the running (or finished) job back up.
+        if (!get().plan && !get().edit.running) void get().resume();
         // Default footage: the first video in the project.
         if (!get().footageId) {
             const video = useMediaStore.getState().items.find((i) => i.type === 'video');
@@ -97,6 +156,7 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
     setFootage: (footageId) => set((s) => ({ footageId, extraFootageIds: s.extraFootageIds.filter((id) => id !== footageId) })),
     setExtraFootage: (extraFootageIds) => set({ extraFootageIds }),
     setFinish: (partial) => set((s) => ({ finish: { ...s.finish, ...partial } })),
+    setSequence: (sequenced, scenes) => set((s) => ({ sequenced, clipScenes: scenes ? { ...s.clipScenes, ...scenes } : s.clipScenes })),
     setOptions: (partial) => set((s) => ({ options: { ...s.options, ...partial } })),
 
     analyze: async ({ url, file }) => {
@@ -174,6 +234,47 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
         set((s) => ({ styles: s.styles.map((st) => (st.id === id ? style : st)) }));
     },
 
+    resume: async () => {
+        const pending = readPending();
+        if (!pending) return;
+        const media = useMediaStore.getState();
+        if (!pending.clipIds.length || pending.clipIds.some((id) => !media.getItem(id))) return savePending(null);
+        get().controllers.edit?.abort();
+        const controller = new AbortController();
+        set((s) => ({
+            footageId: pending.clipIds[0],
+            extraFootageIds: pending.clipIds.slice(1),
+            edit: { stage: 'Picking your edit back up', progress: 5, error: null, running: true },
+            controllers: { ...s.controllers, edit: controller },
+        }));
+        try {
+            const job = await waitForJob(pending.jobId, (j) => set({ edit: { stage: j.stage, progress: Math.max(5, j.progress), error: null, running: true } }), controller.signal);
+            set({ plan: job.plan || null, planMediaId: pending.clipIds[0], planMediaIds: pending.clipIds, edit: IDLE });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (message !== 'Cancelled') savePending(null);
+            set({ edit: message === 'Cancelled' ? IDLE : { ...IDLE, error: message } });
+        }
+    },
+
+    recover: async (jobId) => {
+        const { footageId, extraFootageIds } = get();
+        const clipIds = footageId ? [footageId, ...extraFootageIds.filter((id) => id !== footageId)] : [];
+        if (!clipIds.length) throw new Error('Choose the footage this edit was made from first.');
+        const job = await aiEditApi.job(jobId);
+        const plan = job.plan;
+        if (job.status !== 'completed' || !plan) throw new Error('That edit is not available any more.');
+        // Only apply it to the same footage: same number of clips, each the same length (±1.5 s).
+        const lengths = plan.sources?.length ? plan.sources : [plan.sourceDuration];
+        const items = clipIds.map((id) => useMediaStore.getState().getItem(id));
+        const same = lengths.length === items.length && items.every((m, i) => m && Math.abs((m.duration || 0) - lengths[i]) <= 1.5);
+        if (!same) {
+            const want = lengths.map((s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`).join(', ');
+            throw new Error(`That edit was made from different footage (${want}). Choose the same video${lengths.length > 1 ? 's in the same order' : ''} as the footage, then try again.`);
+        }
+        set({ plan, planMediaId: clipIds[0], planMediaIds: clipIds, edit: IDLE });
+    },
+
     runEdit: async () => {
         const { footageId, extraFootageIds, selectedId, options, presets } = get();
         const clipIds = footageId ? [footageId, ...extraFootageIds.filter((id) => id !== footageId)] : [];
@@ -192,23 +293,57 @@ export const useAiEditStore = create<AiEditState>((set, get) => ({
                 ...(isPreset ? { presetId: selectedId } : { styleId: selectedId }),
                 options,
             });
+            savePending({ jobId, clipIds, at: Date.now() });
             const job = await waitForJob(jobId, (j) => set({ edit: { stage: j.stage, progress: Math.max(5, j.progress), error: null, running: true } }), controller.signal);
             set({ plan: job.plan || null, planMediaId: footageId, planMediaIds: clipIds, edit: IDLE });
         } catch (error) {
             const message = (error as Error).message;
+            if (message !== 'Cancelled') savePending(null);
             set({ edit: message === 'Cancelled' ? IDLE : { ...IDLE, error: message } });
         }
     },
     cancelEdit: () => {
         get().controllers.edit?.abort();
+        savePending(null);
         set({ edit: IDLE });
     },
 
     apply: async () => {
-        const { plan, planMediaId, planMediaIds, finish } = get();
+        const { plan, planMediaId, planMediaIds, finish, sequenced, clipScenes } = get();
         if (!plan || !planMediaId) return [];
-        return applyEditPlan(plan, planMediaIds.length ? planMediaIds : planMediaId, finish);
+        const ids = planMediaIds.length ? planMediaIds : [planMediaId];
+        // Scene titles only when the clips follow the time they were filmed.
+        const chapters = sequenced ? ids.map((id) => clipScenes[id] ?? null) : undefined;
+        const notes = await applyEditPlan(plan, ids, { ...finish, sceneTitles: sequenced && finish.sceneTitles, chapters });
+        savePending(null);
+        return notes;
     },
 
-    reset: () => set({ plan: null, planMediaId: null, planMediaIds: [], edit: IDLE }),
+    preview: null,
+    startPreview: async () => {
+        const { ratio, backgroundColor } = useProjectStore.getState();
+        const snapshot: PreviewSnapshot = { tracks: useTimelineStore.getState().tracks, ratio, backgroundColor };
+        const notes = await get().apply();
+        set({ preview: snapshot, open: false });
+        const playback = usePlaybackStore.getState();
+        playback.seek(0);
+        playback.play();
+        return notes;
+    },
+    keepPreview: () => set({ preview: null }),
+    discardPreview: (reopen = false) => {
+        const snapshot = get().preview;
+        if (!snapshot) return;
+        usePlaybackStore.getState().pause();
+        const timeline = useTimelineStore.getState();
+        timeline.pushHistory(); // Discard itself can be undone.
+        useTimelineStore.setState({ tracks: snapshot.tracks, selected: [] });
+        useProjectStore.setState({ ratio: snapshot.ratio, backgroundColor: snapshot.backgroundColor });
+        set({ preview: null, open: reopen });
+    },
+
+    reset: () => {
+        savePending(null);
+        set({ plan: null, planMediaId: null, planMediaIds: [], edit: IDLE });
+    },
 }));

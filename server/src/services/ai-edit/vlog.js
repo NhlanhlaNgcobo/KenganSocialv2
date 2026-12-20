@@ -5,7 +5,7 @@
  * where one clip hands over to the next (`clipStarts`).
  */
 
-export const MAX_VLOG_CLIPS = 12;
+// No limit on the number of clips: the plan's footage minutes (all clips together) are the limit.
 
 const shift = (t, by) => Math.round((t + by) * 1000) / 1000;
 
@@ -16,7 +16,10 @@ const shift = (t, by) => Math.round((t + by) * 1000) / 1000;
 export function clipOptions(options, index, durations) {
     const total = durations.reduce((a, b) => a + b, 0) || 1;
     const out = { ...options, hook: index === 0 ? options.hook : false };
-    if (options.mode === 'highlights') out.targetSeconds = Math.max(8, Math.round((options.targetSeconds * (durations[index] || 0)) / total));
+    // Each clip gets at least 8 s, shrinking toward 3 s when there are many clips, so a long vlog
+    // still lands near the target length.
+    const floor = Math.max(3, Math.min(8, Math.floor(options.targetSeconds / Math.max(1, durations.length))));
+    if (options.mode === 'highlights') out.targetSeconds = Math.max(floor, Math.round((options.targetSeconds * (durations[index] || 0)) / total));
     return out;
 }
 

@@ -19,15 +19,23 @@ type Curve = 'master' | 'red' | 'green' | 'blue';
 /** Copy/paste clipboard for grades (session only). */
 let gradeClipboard: ColorSettings | null = null;
 
-function Section({ title, children, defaultOpen = false, changed = false }: { title: string; children: ReactNode; defaultOpen?: boolean; changed?: boolean }) {
+function Section({ title, children, defaultOpen = false, changed = false, onReset }: { title: string; children: ReactNode; defaultOpen?: boolean; changed?: boolean; onReset?: () => void }) {
     const [open, setOpen] = useState(defaultOpen);
     return (
         <div className={`ke-lumetri__section ${open ? 'is-open' : ''}`}>
-            <button className="ke-lumetri__head" onClick={() => setOpen(!open)}>
-                <ChevronDown size={14} />
-                <span>{title}</span>
-                {changed ? <i className="ke-lumetri__dot" title="Adjusted" /> : null}
-            </button>
+            <div className="ke-lumetri__headrow">
+                <button className="ke-lumetri__head" onClick={() => setOpen(!open)}>
+                    <ChevronDown size={14} />
+                    <span>{title}</span>
+                    {changed ? <i className="ke-lumetri__dot" title="Adjusted" /> : null}
+                </button>
+                {/* Undo just this part of the grade (e.g. exposure and contrast) and keep the rest. */}
+                {changed && onReset ? (
+                    <button className="ke-lumetri__reset" onClick={onReset} title={`Reset ${title.toLowerCase()} to neutral`}>
+                        Reset
+                    </button>
+                ) : null}
+            </div>
             {open ? <div className="ke-lumetri__body">{children}</div> : null}
         </div>
     );
@@ -183,6 +191,24 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
     const set = <K extends keyof ColorSettings>(group: K, partial: Partial<ColorSettings[K]>) => write({ ...color, [group]: { ...(color[group] as object), ...partial } } as ColorSettings);
 
     const changed = (group: keyof ColorSettings) => JSON.stringify(color[group]) !== JSON.stringify(neutral[group]);
+    const resetGroup = (group: keyof ColorSettings) => () => (begin(), write({ ...color, [group]: neutral[group] } as ColorSettings));
+    const graded = (e: MediaElement) => !!e.color || !!e.grade;
+    const timelineTracks = useTimelineStore((s) => s.tracks);
+    // Other cuts of the same video that carry a grade (AI Edit grades every piece).
+    const gradedSiblings = timelineTracks.reduce((n, t) => n + t.elements.filter((e) => e.type === 'media' && e.mediaId === el.mediaId && e.id !== el.id && graded(e as MediaElement)).length, 0);
+    const removeGrade = () => (begin(), useTimelineStore.getState().updateElement(track.id, el.id, { color: null, grade: undefined }, false));
+    const removeGradeEverywhere = () => {
+        const timeline = useTimelineStore.getState();
+        timeline.pushHistory();
+        let n = 0;
+        for (const t of timeline.tracks)
+            for (const e of t.elements)
+                if (e.type === 'media' && e.mediaId === el.mediaId && graded(e as MediaElement)) {
+                    timeline.updateElement(t.id, e.id, { color: null, grade: undefined }, false);
+                    n += 1;
+                }
+        notify(`Grade removed from ${n} clip${n === 1 ? '' : 's'}. Undo with Ctrl+Z.`, 'success');
+    };
 
     const importCube = async (file: File) => {
         try {
@@ -225,14 +251,25 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
                     <button className="ke-icon-btn" title="Paste grade" disabled={!gradeClipboard} onClick={() => gradeClipboard && (begin(), write(gradeClipboard))}>
                         <ClipboardPaste size={14} />
                     </button>
-                    <button className="ke-icon-btn" title="Reset all colour" onClick={() => (begin(), useTimelineStore.getState().updateElement(track.id, el.id, { color: null, grade: undefined }, false))}>
-                        <RotateCcw size={14} />
-                    </button>
                 </div>
             </div>
+            {graded(el) || gradedSiblings ? (
+                <div className="ke-lumetri__remove">
+                    {graded(el) ? (
+                        <button className="ke-btn ke-btn--sm" onClick={removeGrade} title="Back to the original colour for this clip">
+                            <RotateCcw size={13} /> Remove grade
+                        </button>
+                    ) : null}
+                    {gradedSiblings ? (
+                        <button className="ke-btn ke-btn--sm" onClick={removeGradeEverywhere} title="Every cut of this video goes back to its original colour">
+                            Remove from all {gradedSiblings + (graded(el) ? 1 : 0)} clips
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
 
             <Section title="Scopes & comparison"><ColorScopes el={el} color={color} /></Section>
-            <Section title="Basic correction" defaultOpen changed={changed('basic')}>
+            <Section title="Basic correction" defaultOpen changed={changed('basic')} onReset={resetGroup('basic')}>
                 <h5 className="ke-subhead">White balance</h5>
                 <Slide label="Temperature" value={B.temperature} min={-100} max={100} neutral={0} onStart={begin} onChange={(v) => set('basic', { temperature: v })} track="linear-gradient(90deg,#4f8ef7,#d4d4d8,#f5a524)" />
                 <Slide label="Tint" value={B.tint} min={-100} max={100} neutral={0} onStart={begin} onChange={(v) => set('basic', { tint: v })} track="linear-gradient(90deg,#22c55e,#d4d4d8,#d946ef)" />
@@ -246,7 +283,7 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
                 <Slide label="Saturation" value={B.saturation} min={0} max={200} neutral={100} onStart={begin} onChange={(v) => set('basic', { saturation: v })} />
             </Section>
 
-            <Section title="Creative" changed={changed('creative')}>
+            <Section title="Creative" changed={changed('creative')} onReset={resetGroup('creative')}>
                 <div className="ke-lumetri__row">
                     <span>Look</span>
                     <select className="ke-select" value={C.look || ''} onChange={(e) => (begin(), e.target.value === '__import' ? fileInput.current?.click() : set('creative', { look: e.target.value || null }))}>
@@ -287,7 +324,7 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
                 <Slide label="Tint balance" value={C.tintBalance} min={-100} max={100} neutral={0} onStart={begin} onChange={(v) => set('creative', { tintBalance: v })} />
             </Section>
 
-            <Section title="Curves" changed={changed('curves')}>
+            <Section title="Curves" changed={changed('curves')} onReset={resetGroup('curves')}>
                 <div className="ke-seg ke-seg--text">
                     {(['master', 'red', 'green', 'blue'] as Curve[]).map((c) => (
                         <button key={c} className={curve === c ? 'is-active' : ''} onClick={() => setCurve(c)}>
@@ -311,7 +348,7 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
                 <p className="ke-note">Click to add a point, drag to move, double-click a point to remove it.</p>
             </Section>
 
-            <Section title="Colour wheels" changed={changed('wheels')}>
+            <Section title="Colour wheels" changed={changed('wheels')} onReset={resetGroup('wheels')}>
                 <div className="ke-wheels">
                     {(['shadows', 'midtones', 'highlights'] as const).map((w) => (
                         <WheelPad key={w} label={w[0].toUpperCase() + w.slice(1)} wheel={color.wheels[w]} onStart={begin} onChange={(v) => set('wheels', { [w]: v } as Partial<ColorSettings['wheels']>)} />
@@ -320,7 +357,7 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
                 <p className="ke-note">Wheel: push a colour into that tonal range. Slider: darker or brighter.</p>
             </Section>
 
-            <Section title="HSL (per colour)" changed={changed('hsl')}>
+            <Section title="HSL (per colour)" changed={changed('hsl')} onReset={resetGroup('hsl')}>
                 <div className="ke-bands">
                     {HSL_BANDS.map((b) => (
                         <button key={b.id} className={`ke-band ${band === b.id ? 'is-active' : ''} ${color.hsl[b.id] ? 'is-changed' : ''}`} style={{ background: BAND_COLOURS[b.id] }} title={b.id} onClick={() => setBand(b.id)} />
@@ -332,7 +369,7 @@ export function ColorPanel({ track, el }: { track: TimelineTrack; el: MediaEleme
                 <p className="ke-note">Example: orange luminance up and saturation down for softer skin; blue saturation up for richer skies.</p>
             </Section>
 
-            <Section title="Vignette" changed={changed('vignette')}>
+            <Section title="Vignette" changed={changed('vignette')} onReset={resetGroup('vignette')}>
                 <Slide label="Amount" value={V.amount} min={-100} max={100} neutral={0} onStart={begin} onChange={(v) => set('vignette', { amount: v })} />
                 <Slide label="Midpoint" value={V.midpoint} min={0} max={100} neutral={50} onStart={begin} onChange={(v) => set('vignette', { midpoint: v })} />
                 <Slide label="Roundness" value={V.roundness} min={-100} max={100} neutral={0} onStart={begin} onChange={(v) => set('vignette', { roundness: v })} />

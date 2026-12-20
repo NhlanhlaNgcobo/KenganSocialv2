@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
-import { CloudUpload, Image as ImageIcon, Layers, Loader2, Music, Plus, Search, Trash2, Video } from 'lucide-react';
+import { CloudUpload, Image as ImageIcon, Layers, ListOrdered, Loader2, Music, Plus, Search, Trash2, Video } from 'lucide-react';
+import { CANVAS_SIZES } from '../../constants';
 import { defaultLayout, layoutTransform, OVERLAY_LAYOUTS } from '../../lib/overlay-layouts';
+import { sceneChanges, sequenceClips } from '../../lib/sequence';
 import { formatShort } from '../../lib/time';
 import { useEnhanceStore } from '../../stores/enhance-store';
 import { useMediaStore } from '../../stores/media-store';
@@ -12,6 +14,16 @@ import { DRAG_MIME, type MediaItem } from '../../types';
 import { confirmDialog } from '../../../lib/dialogs';
 
 const TYPE_ICONS = { video: Video, image: ImageIcon, audio: Music };
+const FILMED_ORDER_KEY = 'ke-filmed-order';
+const SCENE_TITLES_KEY = 'ke-scene-titles';
+const stored = (key: string) => typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1';
+
+/** Videos and photos in the order they were filmed (camera time, then filename, then file date). */
+async function inFilmedOrder(items: MediaItem[]) {
+    const ordered = await sequenceClips(items);
+    const byId = new Map(items.map((i) => [i.id, i]));
+    return ordered.map((c) => ({ item: byId.get(c.id)!, scene: c.scene }));
+}
 
 export function MediaView() {
     const { items, isImporting, importErrors, addFiles, removeItem } = useMediaStore();
@@ -25,19 +37,59 @@ export function MediaView() {
     const inputRef = useRef<HTMLInputElement>(null);
     const [query, setQuery] = useState('');
     const [dragOver, setDragOver] = useState(false);
+    // Optional story order: imports go on the timeline in the order they were filmed.
+    const [filmedOrder, setFilmedOrder] = useState(() => stored(FILMED_ORDER_KEY));
+    const [sceneTitles, setSceneTitles] = useState(() => stored(SCENE_TITLES_KEY));
+    const [sequencing, setSequencing] = useState(false);
+    const remember = (key: string, on: boolean) => {
+        try {
+            localStorage.setItem(key, on ? '1' : '0');
+        } catch {
+            /* private mode: the choice lasts for this session */
+        }
+    };
+
+    /**
+     * Puts clips at the end of the main track one after another, optionally in filmed order with a
+     * short scene title ("Morning", "Evening") where the part of the day changes. Returns how many.
+     */
+    const placeInOrder = async (visual: MediaItem[], start: number) => {
+        const timeline = useTimelineStore.getState();
+        const rows = filmedOrder ? await inFilmedOrder(visual) : visual.map((item) => ({ item, scene: null as string | null }));
+        const canvas = CANVAS_SIZES[useProjectStore.getState().ratio];
+        const starts: number[] = [];
+        let cursor = start;
+        let placed = 0;
+        for (const { item } of rows) {
+            starts.push(cursor);
+            if (!timeline.addMediaAtTime(item, cursor)) continue;
+            placed++;
+            cursor += item.type === 'image' ? 5 : item.duration;
+        }
+        if (filmedOrder && sceneTitles) {
+            for (const { index, scene } of sceneChanges(rows.map((r) => r.scene))) {
+                timeline.addTextAtTime(starts[index], {
+                    name: `Scene: ${scene}`,
+                    content: scene.toUpperCase(),
+                    duration: 1.8,
+                    fontSize: Math.round(canvas.height * 0.03),
+                    fontFamily: 'Poppins',
+                    fontWeight: 'bold',
+                    backgroundColor: 'rgba(15,15,18,0.72)',
+                    y: Math.round(canvas.height * -0.4),
+                    animation: 'pop',
+                });
+            }
+        }
+        return placed;
+    };
 
     const importFiles = async (files: File[]) => {
         if (!projectKey || !files.length) return;
         const added = await addFiles(files, projectKey);
         // First import into an empty project goes straight onto the main track.
         const timeline = useTimelineStore.getState();
-        if (added.length && timeline.getTotalDuration() === 0) {
-            let cursor = 0;
-            for (const item of added.filter((i) => i.type !== 'audio')) {
-                timeline.addMediaAtTime(item, cursor);
-                cursor += item.type === 'image' ? 5 : item.duration;
-            }
-        }
+        if (added.length && timeline.getTotalDuration() === 0) await placeInOrder(added.filter((i) => i.type !== 'audio'), 0);
         // Camera formats (ProRes and others) play sound but no picture in the browser: their width
         // reads as 0. Convert them to MP4 on the server so the preview shows them.
         for (const item of added.filter((i) => i.type === 'video' && !i.width)) {
@@ -73,6 +125,21 @@ export function MediaView() {
     };
 
     const filtered = items.filter((i) => i.name.toLowerCase().includes(query.toLowerCase()));
+    const visual = items.filter((i) => i.type !== 'audio');
+    const used = new Set(useTimelineStore((s) => s.tracks).flatMap((t) => t.elements.map((e) => (e.type === 'media' ? e.mediaId : null))));
+    const notPlaced = visual.filter((i) => !used.has(i.id));
+
+    /** Adds every video and photo not on the timeline yet, after what is there, in filmed order. */
+    const sequenceToTimeline = async () => {
+        if (!notPlaced.length || sequencing) return;
+        setSequencing(true);
+        try {
+            const placed = await placeInOrder(notPlaced, useTimelineStore.getState().getTotalDuration());
+            notify(`Added ${placed} clip${placed === 1 ? '' : 's'}${filmedOrder ? ' in the order they were filmed' : ''}.`, 'success');
+        } finally {
+            setSequencing(false);
+        }
+    };
 
     return (
         <div
@@ -113,6 +180,38 @@ export function MediaView() {
                     <Search size={14} />
                     <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search media" />
                 </label>
+            ) : null}
+
+            {visual.length > 1 ? (
+                <div className="ke-sequence">
+                    <label className="ke-check" title="Sort by when each clip was filmed: the camera's recording time, a date in the filename, or the file date">
+                        <input
+                            type="checkbox"
+                            checked={filmedOrder}
+                            onChange={(e) => {
+                                setFilmedOrder(e.target.checked);
+                                remember(FILMED_ORDER_KEY, e.target.checked);
+                            }}
+                        />
+                        Filmed order
+                    </label>
+                    {filmedOrder ? (
+                        <label className="ke-check">
+                            <input
+                                type="checkbox"
+                                checked={sceneTitles}
+                                onChange={(e) => {
+                                    setSceneTitles(e.target.checked);
+                                    remember(SCENE_TITLES_KEY, e.target.checked);
+                                }}
+                            />
+                            Scene titles
+                        </label>
+                    ) : null}
+                    <button className="ke-btn ke-btn--sm" onClick={sequenceToTimeline} disabled={!notPlaced.length || sequencing} title={notPlaced.length ? 'Add the clips that are not on the timeline yet, one after another' : 'Every clip is already on the timeline'}>
+                        {sequencing ? <Loader2 size={13} className="ke-spin" /> : <ListOrdered size={13} />} Sequence{notPlaced.length ? ` ${notPlaced.length}` : ''}
+                    </button>
+                </div>
             ) : null}
 
             {importErrors.length ? (

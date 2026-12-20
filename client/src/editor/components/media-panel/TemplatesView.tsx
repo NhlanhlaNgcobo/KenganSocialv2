@@ -10,7 +10,8 @@ import { useAiStore } from '../../stores/ai-store';
 import { useProjectStore } from '../../stores/project-store';
 import { useTimelineStore } from '../../stores/timeline-store';
 import { useUiStore } from '../../stores/ui-store';
-import { arrangeClips } from '../../lib/arrange-clips';
+import { arrangeClips, arrangeInSequence } from '../../lib/arrange-clips';
+import { sequenceClips } from '../../lib/sequence';
 import { SourcePicker } from './SourcePicker';
 import { useMediaStore } from '../../stores/media-store';
 import { PresetSearch, matchesPreset } from './PresetSearch';
@@ -55,7 +56,23 @@ function AutoCutTemplates() {
     const [wide, setWide] = useState<WideFootage | undefined>(undefined);
     const items = useMediaStore((s) => s.items);
     const footage = items.filter((item) => item.type !== 'audio');
-    const automatic = arrangeClips(selected.recipe || [], footage.filter((m) => !excluded.includes(m.id)));
+    // Optional story order (shared with the Media panel's "Filmed order"): slots follow the time
+    // each clip was filmed instead of filename matching.
+    const [filmedOrder, setFilmedOrder] = useState(() => typeof localStorage !== 'undefined' && localStorage.getItem('ke-filmed-order') === '1');
+    const [filmedIds, setFilmedIds] = useState<string[]>([]);
+    const pool = footage.filter((m) => !excluded.includes(m.id));
+    const poolKey = pool.map((m) => m.id).join('|');
+    useEffect(() => {
+        if (!filmedOrder || !poolKey) return;
+        let live = true;
+        const media = poolKey.split('|').map((id) => useMediaStore.getState().getItem(id)).filter((m): m is NonNullable<typeof m> => !!m);
+        sequenceClips(media).then((ordered) => live && setFilmedIds(ordered.map((c) => c.id)));
+        return () => {
+            live = false;
+        };
+    }, [filmedOrder, poolKey]);
+    const filmed = filmedIds.map((id) => pool.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => !!m);
+    const automatic = filmedOrder && filmed.length === pool.length ? arrangeInSequence(selected.recipe || [], filmed) : arrangeClips(selected.recipe || [], pool);
     const assigned = (selected.recipe || []).map((_, i) => sourceIds[i] || automatic[i] || '');
     const source = footage.find((item) => item.id === sourceMediaId);
     const sourceThumb = source?.thumbnailUrl;
@@ -182,7 +199,24 @@ function AutoCutTemplates() {
             {selected.recipe ? <div className="ke-recipe">
                 <div className="ke-recipe__heading"><strong>{selected.name}</strong><span>YOUR SHOT LIST</span></div>
                 <p className="ke-note">{selected.description}</p>
-                <p className="ke-note">Clips are arranged automatically using filenames, duration and orientation. Rename clips with shot labels for better matching. Review or override any slot below.</p>
+                <p className="ke-note">{filmedOrder ? 'Clips fill the slots in the order they were filmed, spread from first to last. Review or override any slot below.' : 'Clips are arranged automatically using filenames, duration and orientation. Rename clips with shot labels for better matching. Review or override any slot below.'}</p>
+                <label className="ke-check" title="Uses the camera's recording time, a date in the filename, or the file date">
+                    <input
+                        type="checkbox"
+                        disabled={!!running}
+                        checked={filmedOrder}
+                        onChange={(e) => {
+                            setFilmedOrder(e.target.checked);
+                            setSourceIds([]);
+                            try {
+                                localStorage.setItem('ke-filmed-order', e.target.checked ? '1' : '0');
+                            } catch {
+                                /* private mode */
+                            }
+                        }}
+                    />
+                    Follow the order the clips were filmed (morning to night)
+                </label>
                 <details><summary>Footage pool</summary>
                     {footage.map((m) => <label key={m.id} className="ke-recipe__pool"><input type="checkbox" disabled={!!running} checked={!excluded.includes(m.id)} onChange={() => { setExcluded((ids) => ids.includes(m.id) ? ids.filter((id) => id !== m.id) : [...ids, m.id]); setSourceIds([]); }} />{m.name}</label>)}
                 </details>

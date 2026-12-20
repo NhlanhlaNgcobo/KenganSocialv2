@@ -12,12 +12,11 @@ import { transcriptionMinutes, videoUnits } from '../utils/planLimits';
 import { fail, requireWorkspace, route } from '../services/marketing/http';
 import { probe } from '../services/ffmpeg-runner.js';
 import { getUploadPath } from '../services/manual-edit.service.js';
-import { jobs } from '../services/ai-edit/jobs.js';
+import { jobs, STALE_AFTER_MS } from '../services/ai-edit/jobs.js';
 import { enqueueAiEdit } from '../services/jobs/ai-edit-queue';
 import { PRESETS, sanitizeProfile } from '../services/ai-edit/profile.js';
 import { SFX_KINDS } from '../services/ai-edit/enhance.js';
 import { asTemplate, cleanName, MAX_REFERENCES, MAX_TEMPLATES, newVersion, withChanges, withoutReference } from '../services/ai-edit/templates.js';
-import { MAX_VLOG_CLIPS } from '../services/ai-edit/vlog.js';
 import { COMING_SOON, aiFeature } from '../config/ai-features';
 
 /**
@@ -33,8 +32,9 @@ import { COMING_SOON, aiFeature } from '../config/ai-features';
  *  DELETE /api/ai-edit/styles/:id
  *
  * Saved styles are edit templates (services/ai-edit/templates.js): one or more references combined.
- *  POST   /api/ai-edit/edits                   { sourceUploadId | sourceUploadIds[] (a vlog: 2-12 clips, in order),
+ *  POST   /api/ai-edit/edits                   { sourceUploadId | sourceUploadIds[] (a vlog: 2 or more clips, in order; no clip limit, the plan's footage minutes apply),
  *                                                styleId | presetId, options } → { jobId }
+ *  GET    /api/ai-edit/jobs                    your finished edits from the last day (to recover one after a crash)
  *  GET    /api/ai-edit/jobs/:id                progress; result (styleId or plan) when completed
  *  GET    /api/ai-edit/sfx/:kind               a sound effect (impact | whoosh | pop | riser) as WAV, made by the
  *                                              video service with Earshot; 503 → the editor uses its built-in synth
@@ -248,9 +248,14 @@ router.delete(
 
 const RATIO_OPTIONS = ['auto', '9:16', '16:9', '1:1'];
 
+// Spoken language for transcription ('auto' detects it). Whisper codes only; detection guesses from
+// the first 30 s and can be badly wrong (a South African podcast came back as Yoruba).
+export const SPOKEN_LANGUAGES = ['auto', 'en', 'af', 'fr', 'pt', 'es', 'de', 'nl', 'it', 'sw', 'sn', 'yo', 'ha', 'ar', 'hi', 'zh'];
+
 function normalizeOptions(raw: any = {}) {
     const target = Number(raw.targetSeconds);
     return {
+        language: SPOKEN_LANGUAGES.includes(raw.language) ? raw.language : 'auto',
         ratio: RATIO_OPTIONS.includes(raw.ratio) ? raw.ratio : 'auto',
         mode: raw.mode === 'highlights' ? 'highlights' : 'full',
         targetSeconds: [30, 60, 90].includes(target) ? target : 60,
@@ -280,7 +285,6 @@ router.post(
         const plan = (req as any).plan;
         // One clip, or a vlog: several clips edited in this order and joined into one edit.
         const ids: unknown[] = Array.isArray(req.body?.sourceUploadIds) ? req.body.sourceUploadIds : [req.body?.sourceUploadId];
-        if (ids.length > MAX_VLOG_CLIPS) throw fail(400, `A vlog can join up to ${MAX_VLOG_CLIPS} clips.`);
         if (new Set(ids).size !== ids.length) throw fail(400, 'Each clip can be used once.');
         const videoPaths = ids.map((id) => (typeof id === 'string' ? getUploadPath(id, uid) : null));
         if (!videoPaths.length || videoPaths.some((p) => !p)) throw fail(400, 'Upload the footage first. If you already did, upload it again.');
@@ -355,14 +359,55 @@ router.post(
     })
 );
 
+// Finished edits from the last day, newest first, so an edit whose tab crashed can still be applied.
+// Light fields only (the plan itself comes from /jobs/:id). Equality filters only: no composite index.
+router.get(
+    '/jobs',
+    route(async (req, res) => {
+        const since = Date.now() - 24 * 3600 * 1000;
+        const snap = await jobs()
+            .where('workspaceId', '==', (req as any).workspaceId)
+            .where('status', '==', 'completed')
+            .select('type', 'styleName', 'createdAt', 'clips', 'userId')
+            .get();
+        const recent = snap.docs
+            .map((d: any) => ({ id: d.id, ...d.data() }))
+            .filter((j: any) => j.type === 'edit' && j.userId === (req as any).uid && Date.parse(j.createdAt) > since)
+            .sort((a: any, b: any) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+            .slice(0, 5)
+            .map(({ id, styleName, createdAt, clips }: any) => ({ id, styleName, createdAt, clips: clips || 1 }));
+        res.json({ jobs: recent });
+    })
+);
+
 router.get(
     '/jobs/:id',
     route(async (req, res) => {
-        const doc = await jobs().doc(String(req.params.id)).get();
-        const job: any = doc.data();
+        const ref = jobs().doc(String(req.params.id));
+        const doc = await ref.get();
+        let job: any = doc.data();
         if (!doc.exists || job.workspaceId !== (req as any).workspaceId) throw fail(404, 'Job not found.');
+        // A running job updates itself at least every 5 minutes (progress, or the heartbeat). Silence
+        // for STALE_AFTER_MS means its worker is gone (the server restarted or crashed): end it with
+        // a clear message instead of leaving the screen waiting forever.
+        if (jobIsStale(job)) {
+            job = await db.runTransaction(async (tx) => {
+                const fresh: any = ((await tx.get(ref as any)) as any).data();
+                if (!jobIsStale(fresh)) return fresh;
+                const failed = { status: 'failed', errorCode: 'JOB_LOST', error: 'This edit stopped part-way (the server restarted). Start it again.', updatedAt: new Date().toISOString() };
+                tx.update(ref, failed);
+                return { ...fresh, ...failed };
+            });
+        }
         res.json({ job });
     })
 );
+
+/** Processing with no update for STALE_AFTER_MS: the worker running it is gone. */
+export function jobIsStale(job: any, now = Date.now()) {
+    if (!job || job.status !== 'processing') return false;
+    const last = Date.parse(job.updatedAt || job.createdAt || '');
+    return Number.isFinite(last) && now - last > STALE_AFTER_MS;
+}
 
 export default router;

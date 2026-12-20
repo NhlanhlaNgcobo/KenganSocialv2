@@ -215,9 +215,10 @@ const REFRAME_MIN_PIECE = 1.5;
  * Splits [start, end] where the framing has to move: the talking face changes, or the subject moves
  * well away from where the crop is. One fixed crop per piece otherwise framed an empty table when a
  * conversation switched speakers inside an 11-second piece. Splits land on word ends.
+ * @param hold seconds a new speaker must lead before the frame moves (a template's layout.switchSec)
  * @returns {{ start: number, end: number, focusCx: number | null }[]}
  */
-export function reframeSpans(track, start, end, words) {
+export function reframeSpans(track, start, end, words, hold = REFRAME_HOLD) {
     const samples = (track?.samples || []).filter((s) => s.t >= start && s.t <= end && s.faces.length);
     if (samples.length < 6 || end - start < 2 * REFRAME_MIN_PIECE) return [{ start, end, focusCx: null }];
     const spans = [];
@@ -240,7 +241,7 @@ export function reframeSpans(track, start, end, words) {
             continue;
         }
         pending ??= s.t;
-        if (s.t - pending < REFRAME_HOLD) continue;
+        if (s.t - pending < hold) continue;
         // Cut at the word end nearest the moment the focus started to move.
         const near = words.filter((w) => w.end > pending - 0.8 && w.end < pending + 0.8);
         const cut = near.length ? near.reduce((best, w) => (Math.abs(w.end - pending) < Math.abs(best - pending) ? w.end : best), near[0].end) : pending;
@@ -444,7 +445,7 @@ export async function planEdit({ words, footage, profile, options, trendContext 
         const edges = [p.srcStart, ...sceneCuts.filter((c) => c > p.srcStart + 0.4 && c < p.srcEnd - 0.4), p.srcEnd];
         const shots = edges.slice(1).map((end, i) => ({ start: edges[i], end }));
         return shots
-            .flatMap((shot) => reframeSpans(footage.faceTrack, shot.start, shot.end, words))
+            .flatMap((shot) => reframeSpans(footage.faceTrack, shot.start, shot.end, words, profile.layout?.switchSec || REFRAME_HOLD))
             .map((s, i) => ({ ...p, srcStart: s.start, srcEnd: s.end, outStart: p.outStart + (s.start - p.srcStart), focusCx: s.focusCx, reframe: i > 0 }));
     });
 
@@ -501,13 +502,18 @@ export async function planEdit({ words, footage, profile, options, trendContext 
             : [];
     for (const t of transitionPlan) finalPieces[t.index].transitionIn = { type: t.type, duration: t.duration };
 
-    // Sound effects: a hit under the hook, pops on callouts, whooshes into B-roll and punch-ins.
-    const punchInStarts = finalPieces.filter((p, i) => /punch-in/.test(p.label) && !/punch-in/.test(finalPieces[i - 1]?.label || '')).map((p) => p.outStart);
-    // Whip pans and flashes get a whoosh centred on the cut.
-    const whooshAt = transitionPlan.filter((t) => t.type === 'ks-whip-carry' || t.type === 'flash').map((t) => Math.max(0, finalPieces[t.index].outStart - 0.27));
+    // Sound effects follow the picture: a hit under the hook, a whoosh on each moving transition,
+    // pops on callouts, whooshes into B-roll. Soft transitions and plain punch-ins stay silent.
     const sfxPlan =
         options.sfx !== false && sfx.enabled && sfx.perMinute > 0
-            ? sfxCues({ outDuration, hook: !!hookTitle, callouts: callouts.map((c) => c.at), broll: brollPlan, punchIns: [...whooshAt, ...punchInStarts], perMinute: sfx.perMinute })
+            ? sfxCues({
+                  outDuration,
+                  hook: !!hookTitle,
+                  callouts: callouts.map((c) => c.at),
+                  broll: brollPlan,
+                  transitions: transitionPlan.map((t) => ({ at: finalPieces[t.index].outStart, type: t.type })),
+                  perMinute: sfx.perMinute,
+              })
             : [];
 
     // 5. Captions on the output timeline.

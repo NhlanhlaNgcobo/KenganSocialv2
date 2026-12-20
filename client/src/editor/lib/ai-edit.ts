@@ -51,7 +51,9 @@ export interface StyleProfile {
     /** Transitions instead of hard cuts at jumps: how often, how long, and which ({type: share}). */
     transitions?: { enabled: boolean; perMinute: number; durationSec: number; mix: Partial<Record<TransitionType, number>>; share?: number };
     /** split: two people stacked; fit: the whole shot over a blur; track: follow the face; auto: split when two people are on screen. */
-    layout?: { mode: LayoutMode };
+    layout?: { mode: LayoutMode; /** Seconds a new speaker talks before the frame moves to them. */ switchSec?: number | null };
+    /** Built-in presets: "podcast" groups the podcast and interview templates. */
+    category?: string;
     measured?: Record<string, number | null> | null;
 }
 
@@ -72,6 +74,8 @@ export interface EditOptions {
     mode: 'full' | 'highlights';
     targetSeconds: 30 | 60 | 90;
     focus: string;
+    /** Spoken language for transcription: 'auto' detects it from the first 30 s. */
+    language: string;
     captions: boolean;
     hook: boolean;
     zooms: boolean;
@@ -86,7 +90,45 @@ export interface EditOptions {
     layout: 'style' | LayoutMode;
 }
 
+/** Languages the transcriber is told to expect (Whisper codes; the server accepts the same list). */
+export const SPOKEN_LANGUAGES: { code: string; label: string }[] = [
+    { code: 'auto', label: 'Detect automatically' },
+    { code: 'en', label: 'English' },
+    { code: 'af', label: 'Afrikaans' },
+    { code: 'fr', label: 'French' },
+    { code: 'pt', label: 'Portuguese' },
+    { code: 'es', label: 'Spanish' },
+    { code: 'de', label: 'German' },
+    { code: 'nl', label: 'Dutch' },
+    { code: 'it', label: 'Italian' },
+    { code: 'sw', label: 'Swahili' },
+    { code: 'sn', label: 'Shona' },
+    { code: 'yo', label: 'Yoruba' },
+    { code: 'ha', label: 'Hausa' },
+    { code: 'ar', label: 'Arabic' },
+    { code: 'hi', label: 'Hindi' },
+    { code: 'zh', label: 'Chinese' },
+];
+const LANGUAGE_KEY = 'ke-aiedit-language';
+/** The language picked last time on this device, so it does not have to be chosen every edit. */
+export function rememberedLanguage(): string {
+    try {
+        const saved = localStorage.getItem(LANGUAGE_KEY) || 'auto';
+        return SPOKEN_LANGUAGES.some((l) => l.code === saved) ? saved : 'auto';
+    } catch {
+        return 'auto';
+    }
+}
+export function rememberLanguage(code: string) {
+    try {
+        localStorage.setItem(LANGUAGE_KEY, code);
+    } catch {
+        /* private mode */
+    }
+}
+
 export const DEFAULT_EDIT_OPTIONS: EditOptions = {
+    language: 'auto',
     ratio: 'auto',
     mode: 'full',
     targetSeconds: 60,
@@ -195,9 +237,50 @@ export interface VlogFinish {
     musicId: string | null;
     /** 0..1 */
     musicVolume: number;
+    /** Put a short title ("Morning", "Evening") where the scene changes between clips. */
+    sceneTitles: boolean;
+    /** Each clip's scene in vlog order (from sequenceClips); set when the edit is applied. */
+    chapters?: (string | null)[];
 }
 
-export const DEFAULT_VLOG_FINISH: VlogFinish = { transition: 'auto', musicId: null, musicVolume: 0.2 };
+export const DEFAULT_VLOG_FINISH: VlogFinish = { transition: 'auto', musicId: null, musicVolume: 0.2, sceneTitles: false };
+
+/**
+ * Scene titles for a sequenced vlog: where the footage moves to a clip from a new part of the day,
+ * a short title ("Morning", "Day 2 · Evening") near the top for 1.8 s, above the hook title.
+ */
+export function sceneTitleElements(plan: Pick<EditPlan, 'pieces' | 'ratio'>, finish: Pick<VlogFinish, 'sceneTitles' | 'chapters'>): TextElement[] {
+    if (!finish.sceneTitles || !finish.chapters?.some(Boolean)) return [];
+    const canvas = CANVAS_SIZES[plan.ratio];
+    const out: TextElement[] = [];
+    let previous: string | null | undefined;
+    plan.pieces.forEach((p, i) => {
+        const source = p.source ?? 0;
+        if (i > 0 && source === (plan.pieces[i - 1].source ?? 0)) return;
+        const scene = finish.chapters![source] ?? null;
+        if (scene && scene !== previous) {
+            out.push({
+                ...DEFAULT_TEXT,
+                id: generateId('scene'),
+                name: `Scene: ${scene}`,
+                content: scene.toUpperCase(),
+                startTime: p.outStart,
+                duration: 1.8,
+                fontSize: Math.round(canvas.height * 0.03),
+                fontFamily: 'Poppins',
+                fontWeight: 'bold',
+                color: '#ffffff',
+                backgroundColor: 'rgba(15,15,18,0.72)',
+                textAlign: 'center',
+                x: 0,
+                y: Math.round(canvas.height * -0.4),
+                animation: 'pop',
+            });
+        }
+        previous = scene;
+    });
+    return out;
+}
 
 /** Gentle transitions that suit vlogs; 'auto' cycles through them clip by clip. */
 export const VLOG_TRANSITIONS: TransitionType[] = ['fade', 'slideleft', 'zoomin', 'wipeleft', 'dissolve', 'smoothleft'];
@@ -252,6 +335,10 @@ export const aiEditApi = {
     async job(id: string): Promise<AiEditJob> {
         return (await apiClient(`/ai-edit/jobs/${encodeURIComponent(id)}`)).job;
     },
+    /** Your finished edits from the last day (newest first), to recover one after a crash. */
+    async recentEdits(): Promise<{ id: string; styleName: string; createdAt: string; clips: number }[]> {
+        return (await apiClient('/ai-edit/jobs')).jobs || [];
+    },
 };
 
 /** Polls a job until it completes or fails. */
@@ -305,8 +392,14 @@ export async function applyEditPlan(plan: EditPlan, mediaIds: string | string[],
         if (startsClip) {
             transitionIn = null;
             if (finish.transition !== 'none') {
-                const type = finish.transition === 'auto' ? VLOG_TRANSITIONS[joins % VLOG_TRANSITIONS.length] : finish.transition;
-                transitionIn = { type, duration: VLOG_TRANSITION_S };
+                // Auto picks by what the join means: a dip to black when the scene changes (morning to
+                // afternoon, a new day), a soft dissolve between clips of the same scene. Slides and
+                // wipes are only used when chosen by hand.
+                const before = finish.chapters?.[plan.pieces[i - 1].source ?? 0] ?? null;
+                const now = finish.chapters?.[source] ?? null;
+                const newScene = !!now && !!before && now !== before;
+                const type: TransitionType = finish.transition === 'auto' ? (newScene ? 'fadeblack' : joins % 2 ? 'dissolve' : 'fade') : finish.transition;
+                transitionIn = { type, duration: newScene && finish.transition === 'auto' ? 0.8 : VLOG_TRANSITION_S };
             }
             joins += 1;
         }
@@ -383,6 +476,8 @@ export async function applyEditPlan(plan: EditPlan, mediaIds: string | string[],
         y: t.y,
         animation: t.animation,
     }));
+
+    titles.push(...sceneTitleElements(plan, finish));
 
     useTimelineStore.getState().applyGeneratedEdit(
         main,
@@ -472,6 +567,9 @@ async function sfxSource(kind: SfxKind): Promise<File> {
 }
 
 /** Generates each kind of sound effect once and places it at its cues. */
+/** Relative loudness per kind: the hook hit leads, cut whooshes and callout pops sit under the voice. */
+const SFX_GAIN: Record<SfxKind, number> = { impact: 1, riser: 0.8, whoosh: 0.7, pop: 0.6 };
+
 async function sfxElements(plan: EditPlan, projectKey: string, notes: string[]): Promise<MediaElement[]> {
     const cues = plan.sfx?.cues || [];
     if (!cues.length) return [];
@@ -500,7 +598,7 @@ async function sfxElements(plan: EditPlan, projectKey: string, notes: string[]):
             trimStart: 0,
             trimEnd: 0,
             muted: false,
-            volume,
+            volume: Math.round(volume * (SFX_GAIN[cue.kind] ?? 0.7) * 100) / 100,
             speed: 1,
             filter: 'none',
         });

@@ -49,6 +49,7 @@ const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
 const TrendingFeed = lazy(() => import('./pages/Trending/TrendingFeed'));
 const DMManager = lazy(() => import('./pages/DM/DMManager'));
 const ClipsPage = lazy(() => import('./pages/Clips/ClipsPage'));
+const PodcastPage = lazy(() => import('./pages/Podcast/PodcastPage'));
 const RepurposePage = lazy(() => import('./pages/Repurpose/RepurposePage'));
 const MarketingPage = lazy(() => import('./pages/Marketing/MarketingPage'));
 const ClientsPage = lazy(() => import('./pages/Clients/ClientsPage'));
@@ -125,6 +126,7 @@ function App() {
                 <Route path="dm" element={<DMManager />} />
                 <Route path="ads" element={<RedirectToView to="/dashboard/marketing" param="tab" value="ads" />} />
                 <Route path="launch" element={<RedirectToView to="/dashboard/marketing" param="tab" value="launch" />} />
+                <Route path="podcast" element={<PodcastPage />} />
                 <Route path="clips" element={<ViewTabs label="Clips" views={[{ id: 'clips', label: 'Clips', icon: Film, element: <ClipsPage /> }, { id: 'autopilot', label: 'Autopilot', icon: Bot, element: <AutopilotPage /> }]} />} />
                 <Route path="repurpose" element={<RedirectToView to="/dashboard/ai-tools" value="repurpose" />} />
                 <Route path="marketing" element={<MarketingPage />} />

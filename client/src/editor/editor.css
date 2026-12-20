@@ -775,6 +775,18 @@
     accent-color: var(--ke-accent);
 }
 
+/* Media panel: optional filmed order for imports and the Sequence button. */
+.ke-sequence {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+}
+
+.ke-sequence .ke-btn {
+    margin-left: auto;
+}
+
 .ke-list {
     display: flex;
     flex-direction: column;
@@ -3025,4 +3037,47 @@
 .ke-root select optgroup {
     background-color: var(--ke-panel-2);
     color: var(--ke-text);
+}
+
+/* Removing a grade or effects after they've been added */
+.ke-props-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.ke-lumetri__headrow {
+    display: flex;
+    align-items: center;
+}
+.ke-lumetri__headrow .ke-lumetri__head {
+    flex: 1;
+    min-width: 0;
+}
+.ke-lumetri__reset {
+    margin-right: 8px;
+    padding: 3px 8px;
+    border: 1px solid var(--ke-border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ke-text-2);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+.ke-lumetri__reset:hover {
+    color: var(--ke-text);
+    border-color: var(--ke-text-3);
+}
+.ke-lumetri__remove {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 4px 0 8px;
+}
+.ke-lumetri__remove .ke-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
 }

@@ -377,6 +377,15 @@
     color: var(--ke-text-2);
 }
 
+.aie-language {
+    min-width: 200px;
+}
+
+.aie-options__row > span.aie-language__hint {
+    width: auto;
+    font-size: 12px;
+}
+
 .aie-groups {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -717,6 +726,41 @@
     white-space: nowrap;
 }
 
+/* No clip limit: long vlogs scroll inside the panel. */
+.aie-vlog__clips {
+    max-height: 420px;
+    overflow-y: auto;
+}
+
+/* Story order: a scene label above the first clip of each part of the day. */
+.aie-vlog__clips li.aie-vlog__scene-start {
+    position: relative;
+    margin-top: 20px;
+}
+
+.aie-vlog__clips li.aie-vlog__scene-start::before {
+    content: attr(data-scene);
+    position: absolute;
+    top: -18px;
+    left: 2px;
+    color: var(--ke-accent);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.aie-vlog__when {
+    flex: none;
+    font-size: 11px;
+}
+
+.aie-vlog__sequence {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
 .aie-vlog__clips .ke-icon-btn:disabled {
     opacity: 0.35;
     cursor: default;
@@ -736,4 +780,78 @@
 .aie-vlog__hint {
     flex-basis: 100%;
     font-size: 12px;
+}
+
+/* Step 3: finished edits from the last day, to recover one after a crash. */
+.aie-recent {
+    margin-top: 10px;
+    font-size: 12px;
+}
+
+.aie-recent summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ke-text-2);
+    cursor: pointer;
+}
+
+.aie-recent ul {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 8px 0;
+    padding: 0;
+    list-style: none;
+}
+
+.aie-recent li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 8px;
+    border: 1px solid var(--ke-border);
+    border-radius: 8px;
+    background: var(--ke-panel-2);
+}
+
+.aie-recent li > span {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+/* Keep / Discard bar while an AI edit is previewed on the timeline */
+.aie-preview-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100vw - 24px);
+    padding: 10px 12px 10px 16px;
+    border: 1px solid var(--ke-border);
+    border-radius: 12px;
+    background: var(--ke-panel, #17171b);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    flex-wrap: wrap;
+}
+.aie-preview-bar__text {
+    display: flex;
+    flex-direction: column;
+    margin-right: 8px;
+    font-size: 12px;
+    line-height: 1.35;
+}
+.aie-preview-bar__text span {
+    color: var(--ke-text-3);
+}
+.aie-preview-bar .ke-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
 }

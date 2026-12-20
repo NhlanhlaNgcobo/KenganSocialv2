@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, CopyPlus, Download, Film, Loader2, PencilLine, Plus, Sparkles, Wand2, X } from 'lucide-react';
+import { CheckCircle2, CopyPlus, Download, Film, History, Loader2, PencilLine, Play, Plus, Sparkles, Wand2, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
-import { formatDuration, type EditOptions, type LayoutMode, type StyleProfile } from '../../lib/ai-edit';
+import { aiEditApi, formatDuration, rememberLanguage, SPOKEN_LANGUAGES, type EditOptions, type LayoutMode, type StyleProfile } from '../../lib/ai-edit';
 import { useAiEditStore } from '../../stores/ai-edit-store';
 import { useMediaStore } from '../../stores/media-store';
 import { useUiStore } from '../../stores/ui-store';
@@ -133,6 +133,70 @@ function TemplateReferences({ style }: { style: StyleProfile }) {
     );
 }
 
+/**
+ * Finished edits from the last day. If the tab crashed or was closed while an edit ran, the result
+ * is still on the server: choose the same footage and load it here instead of editing again.
+ */
+function RecentEdits() {
+    const recover = useAiEditStore((s) => s.recover);
+    const notify = useUiStore((s) => s.notify);
+    const [open, setOpen] = useState(false);
+    const [items, setItems] = useState<Awaited<ReturnType<typeof aiEditApi.recentEdits>> | null>(null);
+    const [busy, setBusy] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!open || items) return;
+        aiEditApi
+            .recentEdits()
+            .then(setItems)
+            .catch(() => setItems([]));
+    }, [open, items]);
+
+    const load = async (id: string) => {
+        setBusy(id);
+        try {
+            await recover(id);
+        } catch (error) {
+            notify((error as Error).message, 'error');
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    return (
+        <details className="aie-recent" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+            <summary>
+                <History size={13} /> Load a recent edit
+            </summary>
+            {!items ? (
+                <p className="ke-muted">
+                    <Loader2 size={12} className="ke-spin" /> Loading…
+                </p>
+            ) : items.length ? (
+                <ul>
+                    {items.map((j) => (
+                        <li key={j.id}>
+                            <span>
+                                <strong>{j.styleName}</strong>
+                                <span className="ke-muted">
+                                    {new Date(j.createdAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+                                    {j.clips > 1 ? ` · ${j.clips} clips` : ''}
+                                </span>
+                            </span>
+                            <button className="ke-btn ke-btn--sm" disabled={!!busy} onClick={() => load(j.id)}>
+                                {busy === j.id ? <Loader2 size={13} className="ke-spin" /> : null} Load
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <p className="ke-muted">No finished edits in the last day.</p>
+            )}
+            <p className="ke-note">For an edit that finished after the tab closed or crashed. Choose the same footage above first; it loads without editing again.</p>
+        </details>
+    );
+}
+
 export function AiEditStudio() {
     const { plan: userPlan } = useAuth();
     const store = useAiEditStore();
@@ -158,6 +222,19 @@ export function AiEditStudio() {
     const footage = videos.find((v) => v.id === footageId) || null;
     const locked = userPlan === 'starter';
     const clipCount = footage ? 1 + extraFootageIds.filter((id) => id !== footageId).length : 0;
+
+    const previewFirst = async () => {
+        if (applying) return;
+        setApplying(true);
+        try {
+            const notes = await store.startPreview();
+            if (notes.length) notify(notes.join(' '), 'info');
+        } catch (e) {
+            notify((e as Error).message, 'error');
+        } finally {
+            setApplying(false);
+        }
+    };
 
     const openInEditor = async (thenExport = false) => {
         if (applying) return;
@@ -278,6 +355,26 @@ export function AiEditStudio() {
                                 <input className="ke-input" value={options.focus} onChange={(e) => setOptions({ focus: e.target.value })} placeholder="Optional: what the moment should be about" />
                             ) : null}
                             <div className="aie-options__row">
+                                <span>Language</span>
+                                <select
+                                    className="ke-select aie-language"
+                                    value={options.language}
+                                    onChange={(e) => {
+                                        setOptions({ language: e.target.value });
+                                        rememberLanguage(e.target.value);
+                                    }}
+                                    aria-label="Spoken language"
+                                    title="What language people speak in the footage. Choosing it makes transcription faster and stops wrong guesses."
+                                >
+                                    {SPOKEN_LANGUAGES.map((l) => (
+                                        <option key={l.code} value={l.code}>
+                                            {l.label}
+                                        </option>
+                                    ))}
+                                </select>
+                                {options.language === 'auto' ? <span className="ke-muted aie-language__hint">Pick the language for faster, more accurate captions.</span> : null}
+                            </div>
+                            <div className="aie-options__row">
                                 <span>Layout</span>
                                 <div className="ke-seg ke-seg--text">
                                     <button className={options.layout === 'style' ? 'is-active' : ''} onClick={() => setOptions({ layout: 'style' })} title="Use the layout the style was learned with">
@@ -360,8 +457,11 @@ export function AiEditStudio() {
                                     {plan.highlight ? <li>Best moment: “{plan.highlight.title}”</li> : null}
                                 </ul>
                                 <div className="aie-result__actions">
-                                    <button className="ke-btn ke-btn--primary" onClick={() => openInEditor(false)} disabled={applying}>
-                                        <PencilLine size={14} /> {applying ? 'Adding B-roll and sounds…' : 'Open in editor'}
+                                    <button className="ke-btn ke-btn--primary" onClick={previewFirst} disabled={applying}>
+                                        <Play size={14} /> {applying ? 'Adding B-roll and sounds…' : 'Preview the edit'}
+                                    </button>
+                                    <button className="ke-btn" onClick={() => openInEditor(false)} disabled={applying}>
+                                        <PencilLine size={14} /> Apply now
                                     </button>
                                     <button className="ke-btn" onClick={() => openInEditor(true)} disabled={applying}>
                                         <Download size={14} /> Apply and export
@@ -370,9 +470,10 @@ export function AiEditStudio() {
                                         Start over
                                     </button>
                                 </div>
-                                <p className="ke-note">Applying replaces the main track, caption tracks and the AI B-roll, layout and sound-effect tracks; your other tracks stay. Undo with Ctrl+Z.</p>
+                                <p className="ke-note">Preview plays the edit on your timeline first; keep it or put everything back. Applying replaces the main track, caption tracks and the AI B-roll, layout and sound-effect tracks; your other tracks stay. Undo with Ctrl+Z.</p>
                             </div>
                         ) : (
+                            <>
                             <button
                                 className="ke-btn ke-btn--primary ke-btn--block aie-run"
                                 disabled={locked || !style || !footage}
@@ -380,6 +481,8 @@ export function AiEditStudio() {
                             >
                                 <Sparkles size={15} /> {!footage ? 'Choose footage to edit' : clipCount > 1 ? `Edit ${clipCount} clips into one vlog` : `Edit “${footage.name}” in this style`}
                             </button>
+                            <RecentEdits />
+                            </>
                         )}
                         {edit.error ? <div className="ke-alert ke-alert--error">{edit.error}</div> : null}
                     </section>

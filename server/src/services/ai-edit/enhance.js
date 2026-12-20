@@ -139,16 +139,25 @@ export const SFX_KINDS = ['impact', 'whoosh', 'pop', 'riser'];
 
 /**
  * Sound effects on the output timeline, at most `perMinute` (plus the hook hit), never closer than
- * `minGap` seconds. Priority: hook hit, callout pops, B-roll whooshes, punch-in whooshes.
+ * `minGap` seconds. Every sound sits on something you can see:
+ *   - a hit under the hook title,
+ *   - a whoosh centred on each whip pan / flash / slide (motion transitions), first so a moving cut is
+ *     never left silent while a quieter one gets a sound,
+ *   - a pop as a callout word appears,
+ *   - a whoosh into B-roll.
+ * Soft cuts (fades, dissolves, dips) and plain punch-in zooms stay silent: a whoosh over a slow
+ * dissolve or an ordinary zoom is what made sounds feel random.
+ * `punchIns` is kept for older callers: those times are treated as motion transitions.
  */
-export function sfxCues({ outDuration, hook = false, callouts = [], broll = [], punchIns = [], perMinute = 6, minGap = 1.4 }) {
+export function sfxCues({ outDuration, hook = false, callouts = [], broll = [], transitions = [], punchIns = [], perMinute = 6, minGap = 1.4 }) {
     if (!perMinute) return [];
     const budget = Math.max(1, Math.round((outDuration / 60) * perMinute));
+    const moving = [...transitions.filter((t) => MOTION_TRANSITIONS.has(t.type)).map((t) => t.at), ...punchIns];
     const wanted = [
         ...(hook ? [{ at: 0.05, kind: 'impact', why: 'hook' }] : []),
+        ...moving.map((at) => ({ at: Math.max(0, at - WHOOSH_PEAK), kind: 'whoosh', why: 'transition' })),
         ...callouts.map((at) => ({ at: Math.max(0, at - 0.05), kind: 'pop', why: 'callout' })),
-        ...broll.map((b) => ({ at: Math.max(0, b.start - 0.25), kind: 'whoosh', why: 'b-roll' })),
-        ...punchIns.map((at) => ({ at: Math.max(0, at - 0.1), kind: 'whoosh', why: 'punch-in' })),
+        ...broll.map((b) => ({ at: Math.max(0, b.start - WHOOSH_PEAK), kind: 'whoosh', why: 'b-roll' })),
     ];
     const cues = [];
     for (const c of wanted) {
@@ -160,17 +169,30 @@ export function sfxCues({ outDuration, hook = false, callouts = [], broll = [], 
     return cues.sort((a, b) => a.at - b.at);
 }
 
+/** Seconds from the start of a whoosh to its loudest point, so the peak lands on the cut. */
+const WHOOSH_PEAK = 0.27;
+
 /** Transitions that read as a hard cut with motion, fine on a jump cut inside one talk. */
 const FAST_TRANSITIONS = new Set(['ks-whip-carry', 'flash']);
+/** Transitions with visible movement: these get a whoosh. */
+export const MOTION_TRANSITIONS = new Set(['ks-whip-carry', 'flash', 'slideleft', 'slideright', 'slideup', 'slidedown', 'smoothleft', 'wipeleft', 'wiperight', 'ks-crash-reveal', 'ks-spin-catch', 'ks-elastic-pull', 'ks-tear-through', 'zoomin']);
+/** Dips to black or white say "time has passed": only on big jumps. */
+const DIP_TRANSITIONS = new Set(['fadeblack', 'fadewhite']);
+/** Seconds of footage removed that count as a new moment (not just a trimmed pause). */
+const BIG_JUMP = 8;
 
 /**
  * Which cuts get a transition, of what type, at the template's density.
  * Only cuts where the footage jumps qualify: never between pieces of one continuous take (punch-ins,
  * re-framing), never into or out of a split-screen or fit layout (its overlay would cut hard while
- * the picture below dissolved), and never under B-roll. Dissolves and dips need a real jump in time
- * (1 s or more of footage removed); whip pans and flashes also work on ordinary jump cuts.
- * Types follow the template's mix in order of its shares, so a 60/40 mix gives 3 of one per 2 of the other.
- * @param {Array<{srcStart,srcEnd,outStart,layout?}>} pieces  the final main-track pieces
+ * the picture below dissolved), and never under B-roll.
+ * The type fits the cut, from the template's own mix:
+ *   - a short jump (under 1 s removed, same moment): only fast types (whip, flash) — a slow dissolve
+ *     there looks like a mistake;
+ *   - a big jump (8 s or more, or a different clip): the softest type in the mix; dips to black/white
+ *     only here;
+ *   - in between: whatever is furthest behind its share of the mix.
+ * @param {Array<{srcStart,srcEnd,outStart,layout?,source?}>} pieces  the final main-track pieces
  * @returns {Array<{index:number,type:string,duration:number}>}  piece index that gets `transitionIn`
  */
 export function planTransitions(pieces, { outDuration, perMinute, durationSec = 0.4, mix = { fade: 1 }, avoid = [] }) {
@@ -182,7 +204,8 @@ export function planTransitions(pieces, { outDuration, perMinute, durationSec = 
     for (let i = 1; i < pieces.length; i += 1) {
         const a = pieces[i - 1];
         const b = pieces[i];
-        const gap = b.srcStart - a.srcEnd;
+        const otherClip = (a.source ?? 0) !== (b.source ?? 0);
+        const gap = otherClip ? Infinity : b.srcStart - a.srcEnd;
         if (Math.abs(gap) < 0.25) continue; // the same take carries on
         if (a.layout || b.layout) continue;
         const at = b.outStart;
@@ -197,11 +220,18 @@ export function planTransitions(pieces, { outDuration, perMinute, durationSec = 
         .sort((x, y) => y[1] - x[1]);
     if (!types.length) return [];
     const used = Object.fromEntries(types.map(([t]) => [t, 0]));
-    // The type furthest behind its share goes next; dissolves skip cuts that are not real jumps.
+    const fits = (t, gap) => (gap < 1 ? FAST_TRANSITIONS.has(t) : DIP_TRANSITIONS.has(t) ? gap >= BIG_JUMP : true);
     const nextType = (gap) => {
+        const allowed = types.filter(([t]) => fits(t, gap));
+        if (!allowed.length) return null;
+        if (gap >= BIG_JUMP) {
+            // A new moment: the calmest type the template uses (dip, then dissolve-like, then anything).
+            const calm = allowed.find(([t]) => DIP_TRANSITIONS.has(t)) || allowed.find(([t]) => !MOTION_TRANSITIONS.has(t));
+            if (calm) return calm[0];
+        }
+        // Otherwise the type furthest behind its share.
         const total = Object.values(used).reduce((a, b) => a + b, 0) + 1;
-        const order = [...types].sort((x, y) => used[x[0]] / total - x[1] - (used[y[0]] / total - y[1]));
-        return order.find(([t]) => gap >= 1 || FAST_TRANSITIONS.has(t))?.[0] || null;
+        return [...allowed].sort((x, y) => used[x[0]] / total - x[1] - (used[y[0]] / total - y[1]))[0][0];
     };
     const picked = [];
     candidates.sort((x, y) => y.gap - x.gap || x.at - y.at);

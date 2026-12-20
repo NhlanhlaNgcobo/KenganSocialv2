@@ -105,3 +105,43 @@ test('planner: two people in a wide shot become a split screen; follow-face othe
     const wide = await planEdit({ words, footage, profile: podcast, options: { ...options, ratio: '16:9' } });
     assert.ok(wide.pieces.every((p: any) => !p.layout));
 });
+
+test('transitions fit the cut: whips on short jump cuts, the calm type on big jumps, dips only on big jumps', async () => {
+    const { planTransitions } = await import('../../src/services/ai-edit/enhance.js');
+    const pieces = [
+        piece(0, 6, 0),
+        piece(6.6, 12, 6), // 0.6 s jump cut
+        piece(40, 46, 11.4), // 28 s jump: a new moment
+        piece(48, 54, 17.4), // 2 s jump
+        piece(54.5, 60, 23.4), // 0.5 s jump cut
+        piece(90, 96, 28.9), // 30 s jump
+    ];
+    const plan = planTransitions(pieces, { outDuration: 35, perMinute: 30, mix: { 'ks-whip-carry': 0.5, fade: 0.3, fadeblack: 0.2 } });
+    const at = (i: number) => plan.find((t: any) => t.index === i)?.type;
+    assert.equal(at(1), 'ks-whip-carry');
+    assert.equal(at(4), 'ks-whip-carry');
+    assert.equal(at(2), 'fadeblack');
+    assert.equal(at(5), 'fadeblack');
+    assert.notEqual(at(3), 'fadeblack');
+});
+
+test('sound effects follow the picture: whooshes on moving transitions only, none on dissolves', async () => {
+    const { sfxCues } = await import('../../src/services/ai-edit/enhance.js');
+    const cues = sfxCues({
+        outDuration: 60,
+        transitions: [
+            { at: 10, type: 'ks-whip-carry' },
+            { at: 20, type: 'fade' },
+            { at: 30, type: 'fadeblack' },
+            { at: 40, type: 'slideleft' },
+        ],
+        perMinute: 10,
+    });
+    assert.deepEqual(
+        cues.map((c: any) => [c.kind, c.at]),
+        [
+            ['whoosh', 9.73],
+            ['whoosh', 39.73],
+        ]
+    );
+});

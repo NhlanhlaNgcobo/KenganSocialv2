@@ -13,6 +13,7 @@ import {
     ChevronRight,
     CreditCard,
     Film,
+    Mic,
     Flame,
     Layers,
     LayoutDashboard,
@@ -43,6 +44,7 @@ const NAV_GROUPS = [
         title: 'Make',
         items: [
             { label: 'Clips', icon: Film, path: '/dashboard/clips' },
+            { label: 'Podcasts & interviews', icon: Mic, path: '/dashboard/podcast' },
             { label: 'Story Studio', icon: Drama, path: '/dashboard/story' },
             { label: 'Video editor', icon: Scissors, path: '/editor' },
             { label: 'AI writer', icon: Sparkles, path: '/dashboard/ai-tools' },

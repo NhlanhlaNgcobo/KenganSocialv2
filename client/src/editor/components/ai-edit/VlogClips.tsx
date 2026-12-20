@@ -1,17 +1,19 @@
-import { useRef } from 'react';
-import { ArrowDown, ArrowUp, Music, Plus, Trash2, Upload } from 'lucide-react';
-import { formatDuration, VLOG_TRANSITIONS } from '../../lib/ai-edit';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Clock, Music, Plus, Trash2, Upload } from 'lucide-react';
+import { formatDuration } from '../../lib/ai-edit';
 import { TRANSITIONS } from '../../lib/fx';
+import { captureLabel, sequenceClips, type SequencedClip } from '../../lib/sequence';
 import { useAiEditStore } from '../../stores/ai-edit-store';
 import { useMediaStore } from '../../stores/media-store';
 import { useProjectStore } from '../../stores/project-store';
 import { useUiStore } from '../../stores/ui-store';
 
-const MAX_CLIPS = 12;
-
 /**
  * Footage for AI Edit: one clip, or a vlog of several clips edited one by one and joined in this
  * order, with transitions where each clip starts and an optional music bed under the whole edit.
+ * There is no limit on the number of clips; the plan's footage minutes still apply.
+ * Optional story order: the clips follow the time they were filmed (morning, midday, evening…),
+ * new clips drop into their place, and scene titles can mark each part of the day.
  */
 export function VlogClips() {
     const footageId = useAiEditStore((s) => s.footageId);
@@ -20,6 +22,9 @@ export function VlogClips() {
     const setFootage = useAiEditStore((s) => s.setFootage);
     const setExtra = useAiEditStore((s) => s.setExtraFootage);
     const setFinish = useAiEditStore((s) => s.setFinish);
+    const sequenced = useAiEditStore((s) => s.sequenced);
+    const setSequence = useAiEditStore((s) => s.setSequence);
+    const [timeline, setTimeline] = useState<Record<string, SequencedClip>>({});
     const items = useMediaStore((s) => s.items);
     const notify = useUiStore((s) => s.notify);
     const videoInput = useRef<HTMLInputElement>(null);
@@ -35,14 +40,41 @@ export function VlogClips() {
         setFootage(order[0] || null);
         setExtra(order.slice(1));
     };
+    // Story order: read when each clip was filmed; when switched on, keep the list in that order.
+    const clipKey = clips.join('|');
+    useEffect(() => {
+        let live = true;
+        const media = clipKey ? clipKey.split('|').map((id) => useMediaStore.getState().getItem(id)).filter((m): m is NonNullable<typeof m> => !!m) : [];
+        if (!media.length) return;
+        sequenceClips(media).then((ordered) => {
+            if (!live) return;
+            setTimeline(Object.fromEntries(ordered.map((c) => [c.id, c])));
+            if (!useAiEditStore.getState().sequenced) return;
+            useAiEditStore.getState().setSequence(true, Object.fromEntries(ordered.map((c) => [c.id, c.scene])));
+            const order = ordered.map((c) => c.id);
+            if (order.join('|') !== clipKey) writeOrder(order);
+        });
+        return () => {
+            live = false;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [clipKey, sequenced]);
+    const unknownTimes = clips.filter((id) => timeline[id] && timeline[id].at === null).length;
+    const manyDays = new Set(clips.map((id) => timeline[id]?.at && new Date(timeline[id].at!).toDateString()).filter(Boolean)).size > 1;
+
     const move = (i: number, by: number) => {
+        // Moving a clip by hand means you are choosing the order: story order switches off.
+        if (sequenced) {
+            setSequence(false);
+            notify('Filmed order is off: the clips keep the order you set.', 'info');
+        }
         const next = [...clips];
         const j = i + by;
         if (j < 0 || j >= next.length) return;
         [next[i], next[j]] = [next[j], next[i]];
         writeOrder(next);
     };
-    const add = (id: string) => clips.length < MAX_CLIPS && writeOrder([...clips, id]);
+    const add = (id: string) => writeOrder([...clips, id]);
 
     const upload = async (files: File[], kind: 'video' | 'music') => {
         const key = useProjectStore.getState().projectKey;
@@ -56,8 +88,7 @@ export function VlogClips() {
                 return;
             }
             const ids = added.filter((i) => i.type === 'video').map((i) => i.id);
-            writeOrder([...clips, ...ids].slice(0, MAX_CLIPS));
-            if (clips.length + ids.length > MAX_CLIPS) notify(`A vlog can join up to ${MAX_CLIPS} clips; the rest were added to the project only.`, 'info');
+            writeOrder([...clips, ...ids]);
         } catch (error) {
             notify((error as Error).message, 'error');
         }
@@ -69,12 +100,20 @@ export function VlogClips() {
                 <ol className="aie-vlog__clips">
                     {clips.map((id, i) => {
                         const v = videos.find((x) => x.id === id);
+                        const t = timeline[id];
+                        const scene = sequenced ? t?.scene || null : null;
+                        const sceneStarts = sequenced && scene && scene !== (timeline[clips[i - 1]]?.scene || null);
                         return (
-                            <li key={id}>
+                            <li key={id} className={sceneStarts ? 'aie-vlog__scene-start' : undefined} data-scene={sceneStarts ? scene : undefined}>
                                 <span className="aie-vlog__n">{i + 1}</span>
                                 <span className="aie-vlog__name" title={v?.name}>
                                     {v?.name || 'Missing clip'}
                                 </span>
+                                {t ? (
+                                    <span className="ke-mono ke-muted aie-vlog__when" title={t.source === 'camera' ? 'Recording time from the camera' : t.source === 'filename' ? 'Time read from the filename' : t.source === 'file-date' ? 'File date (may be when it was copied)' : 'No time found'}>
+                                        {captureLabel(t.at, manyDays)}
+                                    </span>
+                                ) : null}
                                 <span className="ke-mono ke-muted">{formatDuration(v?.duration || 0)}</span>
                                 <button className="ke-icon-btn" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move clip ${i + 1} up`}>
                                     <ArrowUp size={14} />
@@ -94,7 +133,7 @@ export function VlogClips() {
             )}
 
             <div className="aie-footage">
-                <select className="ke-select" value="" onChange={(e) => e.target.value && add(e.target.value)} disabled={!unused.length || clips.length >= MAX_CLIPS} aria-label="Add a clip from this project">
+                <select className="ke-select" value="" onChange={(e) => e.target.value && add(e.target.value)} disabled={!unused.length} aria-label="Add a clip from this project">
                     <option value="">{clips.length ? '+ Add clip from this project' : videos.length ? 'Choose a video from this project' : 'No videos in this project yet'}</option>
                     {unused.map((v) => (
                         <option key={v.id} value={v.id}>
@@ -103,7 +142,7 @@ export function VlogClips() {
                     ))}
                 </select>
                 <input ref={videoInput} type="file" accept="video/*" multiple hidden onChange={(e) => e.target.files && upload([...e.target.files], 'video')} />
-                <button className="ke-btn" onClick={() => videoInput.current?.click()} disabled={clips.length >= MAX_CLIPS}>
+                <button className="ke-btn" onClick={() => videoInput.current?.click()}>
                     <Upload size={14} /> From device
                 </button>
             </div>
@@ -112,13 +151,32 @@ export function VlogClips() {
                     {clips.length} clips, {formatDuration(total)} in all. Each clip is cut on its own, then they are joined in this order.
                 </p>
             ) : null}
+            {clips.length > 1 ? (
+                <div className="aie-vlog__sequence">
+                    <label className="ke-check">
+                        <input type="checkbox" checked={sequenced} onChange={(e) => setSequence(e.target.checked)} />
+                        <Clock size={13} /> Follow the time each clip was filmed
+                    </label>
+                    {sequenced ? (
+                        <label className="ke-check">
+                            <input type="checkbox" checked={finish.sceneTitles} onChange={(e) => setFinish({ sceneTitles: e.target.checked })} />
+                            Scene titles (Morning, Afternoon, Evening…)
+                        </label>
+                    ) : null}
+                    {sequenced && unknownTimes ? (
+                        <p className="ke-note">
+                            {unknownTimes === 1 ? '1 clip has' : `${unknownTimes} clips have`} no filming time, so {unknownTimes === 1 ? 'it goes' : 'they go'} last. Original camera files keep their time; files sent through chat apps often lose it.
+                        </p>
+                    ) : null}
+                </div>
+            ) : null}
 
             <div className="aie-options">
                 {clips.length > 1 ? (
                     <div className="aie-options__row">
                         <span>Between</span>
                         <select className="ke-select" value={finish.transition} onChange={(e) => setFinish({ transition: e.target.value as typeof finish.transition })} aria-label="Transition between clips">
-                            <option value="auto">Auto (varies: {VLOG_TRANSITIONS.length} gentle transitions)</option>
+                            <option value="auto">Auto (dissolves; dip to black on a new scene)</option>
                             <option value="none">Straight cut</option>
                             {TRANSITIONS.map((t) => (
                                 <option key={t.type} value={t.type}>

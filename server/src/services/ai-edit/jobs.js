@@ -85,18 +85,43 @@ async function stage(ref, stageName, progress, extra = {}) {
  * Same rule as Clips: long footage goes to cloud Whisper (minutes instead of roughly the video's
  * length on CPU) on paid plans; short footage, or a cloud failure, uses the video service.
  */
-async function transcribe(videoPath, jobKey, workspaceId, plan) {
+async function transcribe(videoPath, jobKey, workspaceId, plan, { language = null, onProgress = null } = {}) {
     const duration = (await probe(videoPath).catch(() => null))?.duration || 0;
     if (plan !== 'starter' && duration > 0 && useCloudTranscription(duration)) {
         try {
-            const { words } = await cloudTranscribe(videoPath, duration);
+            const { words } = await cloudTranscribe(videoPath, duration, { language: language || undefined, onProgress: (f) => onProgress?.(f, null) });
             if (words.length) return normalizeWords(words);
         } catch (error) {
             console.warn('[AI Edit] Cloud transcription failed, using the local model:', String(error.message).slice(0, 300));
         }
     }
-    const { data } = await axios.post(`${PYTHON_URL}/process/transcribe`, { videoUrl: videoPath, jobId: jobKey, workspaceId, plan }, { timeout: 2 * 60 * 60 * 1000 });
-    return normalizeWords(data?.words || []);
+    // Local Whisper reports how far through the audio it is; poll it so the job shows real progress
+    // and time left instead of sitting on one number for minutes.
+    const poll = onProgress
+        ? setInterval(async () => {
+              try {
+                  const { data } = await axios.get(`${PYTHON_URL}/process/transcribe-progress/${encodeURIComponent(jobKey)}`, { timeout: 3000 });
+                  const fraction = Number(data?.fraction) || 0;
+                  const left = fraction > 0.03 ? (Number(data.elapsed) / fraction) * (1 - fraction) : null;
+                  onProgress(fraction, left);
+              } catch {
+                  /* not started yet (queued behind another job) or already finished */
+              }
+          }, 3000)
+        : null;
+    try {
+        const { data } = await axios.post(`${PYTHON_URL}/process/transcribe`, { videoUrl: videoPath, jobId: jobKey, workspaceId, plan, language }, { timeout: 2 * 60 * 60 * 1000 });
+        return normalizeWords(data?.words || []);
+    } finally {
+        if (poll) clearInterval(poll);
+    }
+}
+
+/** "about 3 min left", "under a minute left", or '' when unknown. */
+export function timeLeft(seconds) {
+    if (!Number.isFinite(seconds) || seconds == null) return '';
+    if (seconds < 60) return 'under a minute left';
+    return `about ${Math.round(seconds / 60)} min left`;
 }
 
 /**
@@ -188,7 +213,13 @@ export async function runEditJob(ref, ctx) {
             await stage(ref, `Transcribing your footage${label}`, at(0.05));
             let words = [];
             try {
-                words = await transcribe(videoPath, `aiedit_${ref.id}${many ? `_${i}` : ''}`, workspaceId, plan);
+                // Transcription is most of the wait: 5% → 45% of this clip's share, with time left.
+                const onProgress = (fraction, left) => {
+                    const pct = Math.round(fraction * 100);
+                    const eta = timeLeft(left);
+                    stage(ref, `Transcribing your footage${label}: ${pct}%${eta ? `, ${eta}` : ''}`, at(0.05 + 0.4 * fraction)).catch(() => {});
+                };
+                words = await transcribe(videoPath, `aiedit_${ref.id}${many ? `_${i}` : ''}`, workspaceId, plan, { language: options.language === 'auto' ? null : options.language, onProgress });
             } catch (error) {
                 // Music-only or silent footage still gets framing, grade and titles.
                 console.warn('[AI Edit] Footage transcription unavailable:', error.message);

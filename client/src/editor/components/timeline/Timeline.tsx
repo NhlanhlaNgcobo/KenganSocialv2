@@ -293,13 +293,7 @@ export function Timeline() {
                         Drop here to add on a new track
                     </div>
 
-                    {previewV2 ? (
-                        <LivePlayhead pps={pps} scrollRef={scrollRef} onScrub={startScrub} />
-                    ) : (
-                        <div className="ke-playhead" style={{ left: LABEL_W + currentTime * pps }}>
-                            <div className="ke-playhead__head" onPointerDown={startScrub} />
-                        </div>
-                    )}
+                    <LivePlayhead pps={pps} scrollRef={scrollRef} onScrub={startScrub} follow={previewV2} />
                     {snapLine !== null ? <div className="ke-snapline" style={{ left: LABEL_W + snapLine * pps }} /> : null}
                 </div>
             </div>
@@ -308,25 +302,40 @@ export function Timeline() {
 }
 
 /**
- * v2 playhead: follows the playback clock through a direct style update (no React render per frame)
- * and keeps itself in view while playing.
+ * The playhead: follows the playback clock through a direct style update (no React render per frame).
+ * With `follow` (v2 preview) it keeps itself in view while playing; the legacy engine scrolls in
+ * Timeline. When the timeline is scrolled past the playhead's time it is hidden: otherwise its line
+ * sat on top of the sticky track names on the left.
  */
-function LivePlayhead({ pps, scrollRef, onScrub }: { pps: number; scrollRef: React.RefObject<HTMLDivElement | null>; onScrub: (e: React.PointerEvent) => void }) {
+function LivePlayhead({ pps, scrollRef, onScrub, follow }: { pps: number; scrollRef: React.RefObject<HTMLDivElement | null>; onScrub: (e: React.PointerEvent) => void; follow: boolean }) {
     const ref = useRef<HTMLDivElement>(null);
     useEffect(() => {
+        const showIfInView = () => {
+            const el = scrollRef.current;
+            if (!ref.current || !el) return;
+            const x = usePlaybackStore.getState().currentTime * pps;
+            ref.current.style.visibility = x < el.scrollLeft - 1 ? 'hidden' : 'visible';
+        };
         const place = (time: number, playing: boolean) => {
             if (ref.current) ref.current.style.left = `${LABEL_W + time * pps}px`;
+            showIfInView();
             const el = scrollRef.current;
-            if (!el || !playing) return;
+            if (!el || !playing || !follow) return;
             const x = time * pps;
             if (x > el.scrollLeft + el.clientWidth - LABEL_W - 40 || x < el.scrollLeft) el.scrollLeft = Math.max(0, x - 80);
         };
         const { currentTime, isPlaying } = usePlaybackStore.getState();
         place(currentTime, isPlaying);
-        return usePlaybackStore.subscribe((s, prev) => {
+        const scroller = scrollRef.current;
+        scroller?.addEventListener('scroll', showIfInView, { passive: true });
+        const unsubscribe = usePlaybackStore.subscribe((s, prev) => {
             if (s.currentTime !== prev.currentTime || s.isPlaying !== prev.isPlaying) place(s.currentTime, s.isPlaying);
         });
-    }, [pps, scrollRef]);
+        return () => {
+            unsubscribe();
+            scroller?.removeEventListener('scroll', showIfInView);
+        };
+    }, [pps, scrollRef, follow]);
     return (
         <div ref={ref} className="ke-playhead" style={{ left: LABEL_W + usePlaybackStore.getState().currentTime * pps }}>
             <div className="ke-playhead__head" onPointerDown={onScrub} />

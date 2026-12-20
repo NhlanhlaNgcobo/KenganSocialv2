@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { useEditorStore as useHandoffStore } from '../stores/editorStore';
 import { EditorHeader } from './components/EditorHeader';
 import { AiEditStudio } from './components/ai-edit/AiEditStudio';
+import { AiEditPreviewBar } from './components/ai-edit/AiEditPreviewBar';
 import { ExportDialog } from './components/ExportDialog';
 import { MediaPanel } from './components/media-panel/MediaPanel';
 import { PreviewPanel } from './components/preview/PreviewPanel';
@@ -20,6 +21,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useEditorShortcuts } from './hooks/use-editor-shortcuts';
 import { getElementEnd } from './lib/time';
 import { useAiStore } from './stores/ai-store';
+import { useAiEditStore } from './stores/ai-edit-store';
 import { useMediaStore } from './stores/media-store';
 import { usePlaybackStore } from './stores/playback-store';
 import { getCanvasSize, startAutosave, useProjectStore } from './stores/project-store';
@@ -30,7 +32,7 @@ import { perfEnabled } from './lib/perf';
 
 /** Applies anything other pages queued for the editor (Content Studio upload, Trending template). */
 async function consumeHandoff(projectKey: string) {
-    const { file, words, viralClips, segments } = useHandoffStore.getState().consume();
+    const { file, words, viralClips, segments, aiEditStyle } = useHandoffStore.getState().consume();
     if (file) {
         const [item] = await useMediaStore.getState().addFiles([file], projectKey);
         if (item && segments?.length) {
@@ -55,6 +57,12 @@ async function consumeHandoff(projectKey: string) {
     if (viralClips?.length) {
         useAiStore.getState().setViralClips(viralClips);
         useUiStore.getState().setActiveTab('ai');
+    }
+    // Podcasts page: open AI Edit on the new video with the chosen template selected.
+    if (aiEditStyle) {
+        const video = useMediaStore.getState().items.filter((i) => i.type === 'video').at(-1);
+        useAiEditStore.setState({ selectedId: aiEditStyle, footageId: video?.id || null, extraFootageIds: [] });
+        useAiEditStore.getState().openStudio();
     }
 }
 
@@ -126,6 +134,7 @@ export default function Editor() {
                 <PhoneLayout />
                 <ExportDialog />
                 <AiEditStudio />
+                <AiEditPreviewBar />
                 <Toast />
             </div>
         );
@@ -160,6 +169,7 @@ export default function Editor() {
             </PanelGroup>
             <ExportDialog />
             <AiEditStudio />
+            <AiEditPreviewBar />
             <Toast />
         </div>
     );
